@@ -10,6 +10,8 @@
 #  3. chain SG 22 -> 36 (tools/full_chain.sh, LAW=1), out/paper/fit<SG>_lbm
 #   [FROM=<SG>] tools/paper_chain.sh [first step, default 1]
 # Variables : TAG (suffixe des dossiers, data/full_paper$TAG, out/paper$TAG, configs mu2_full_paper$TAG ; défaut : aucun),
+# Configurations générées (base mu2_full_paper$TAG.toml, copie de CFG_BASE, et reports _carry_lbm<SG>) : out/paper$TAG/configs,
+# à côté des ajustements qu'elles produisent, plus dans configs/ (E76) ; les mu2_full_paper_carry_lbm*.toml suivis restent.
 # REMODEL (chaîne de croissance mesurée, défaut out/remodel_a0), CFG_BASE (configuration de départ, défaut
 # configs/mu_test/mu2_full.toml), SELECT (rigid, loss ou last : sélection de l'itéré, défaut loss depuis la décision du
 # 9 novembre ; la Table 1 publiée est en rigid), BIN (défaut target/mu/adjoint_week_sel, qui connaît --select-by).
@@ -32,11 +34,13 @@ CFG_BASE=${CFG_BASE:-configs/mu_test/mu2_full.toml}
 SELECT=${SELECT:-loss}
 PAPER=out/paper$TAG
 D=data/full_paper$TAG
-CFG=configs/mu_test/mu2_full_paper$TAG.toml
+CFGDIR=$PAPER/configs                               # configurations générées (E76)
+CFG=$CFGDIR/mu2_full_paper$TAG.toml
+export CFGDIR
 L=$FULL/law
 SOLVER="--newton-cg 600 --force-tol 5e-5 --ls-tol 3e-3"
 S=${1:-1}
-mkdir -p $PAPER
+mkdir -p $PAPER $CFGDIR
 if [ "$S" -le 1 ]; then
     python3 tools/make_full.py --out $D --weeks $(seq 22 36) --full "$REMODEL/w{w}/eq/x_released.npy" --mesh $MESH --prep $PREPS
     D=$D L=$L REMODEL=$REMODEL python3 - <<'EOF'
