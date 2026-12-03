@@ -1163,6 +1163,68 @@ La relaxation diverge (état NaN après les 3000 pas amortis, `out/E69/sg28/run.
 table 27 → 28 de l'atlas n'est pas utilisable telle quelle pour ce bras (la corriger changerait la croissance mesurée,
 donc la définition). Diagnostic : `out/E69/diag{,2,3}/` (`NEWTON_DEBUG`, `NEWTON_DUMP`).
 
+#### Bras estimé réinitialisé : conception (E70, porte, 3 décembre)
+
+**Ce qu'on veut.** Le bras mesuré (E35) bat la persistance de 48 à 80 % mais lit sa croissance sur l'atlas visé : les
+tables a (aire de w−1 à w), H (épaisseur de l'atlas w) et le cœur (tenseur w−1 → w) contiennent la cible. Le bras
+**estimé** doit prédire l'atlas w **sans rien en lire** : tout ce qui entre dans la semaine w−1 → w vient des atlas
+≤ w−1. C'est la seule comparaison à égalité d'information avec la persistance simple (atlas w−1 pris pour l'atlas w).
+
+**Ce qui ne change pas.** Option B (maillage TetGen de l'atlas w−1, état sans contrainte, `tools/week_reset.py`), cœur
+mesuré (sur la semaine connue), μ_g/μ_w = 0,857, même équilibre que le bras mesuré (`adjoint_week --rigid --cumulative
+--theta0-table --relax0 0 --newton 120 --lm --newton-cg 800 --iters 0`, avec le correctif des paires de contact d'E69),
+même évaluation (`gyroxide eval` contre l'atlas w, sur les 32 492 sommets, mêmes cibles que
+`out/reset_r0857/scorecard/persistence_<SG>.json`), même seuil de gain d'E33 (écart rigide 0,1 %, p95 0,5 %,
+corrélation 1,5 %, profondeur 1,3 %). Semaines : **SG 26, 30, 33, 36** ; SG 28 n'a pas d'équilibre même avec la
+croissance mesurée (E69 : table de l'atlas 27 → 28), sa ligne reste vide dans les trois bras.
+
+**Construction proposée (variante 1).** Pour chaque w (semaines de départ w−1 = 25, 29, 32, 35) :
+
+1. *Ajustement sur la semaine connue w−2 → w−1* : maillage de l'atlas w−2 (`week_reset.py w−2` ; nouveaux maillages
+   SG 24, 28, 31, 34), cible l'atlas w−1. Ajustement d'une semaine avec les options de `tools/paper_chain.sh` (semaine
+   SG 22 : `--absolute --multiscale 10:30,0:30 --cumulative --theta0-table --relax 300 --relax0 3000 --newton 40
+   --min-growth 0 --max-step 0.05 --cg 600 --w-vertex 1 --w-normal 1 --w-lap 1 --w-area 0.5 --growth-band 0.5`, loi de
+   champs `--fit-fields c,k --field-band 50 --field-law d30,d3o,un` avec les cartes de profondeur de l'atlas w−2,
+   `--field-law-k` lobaire 40 modes, `--thick-mult --keep-best --select-by loss`, solveur `--newton-cg 600
+   --force-tol 5e-5 --ls-tol 3e-3`, comme l'ajustement SG 22 de la chaîne). Départ de a : la table mesurée w−2 → w−1, comme
+   `--theta0-table` dans la chaîne.
+2. *Prédiction de w−1 → w* : maillage de l'atlas w−1 (ceux d'E35, `out/reset_r0857/w<w−1>/`), tables **reportées** :
+   a(w) = a ajusté de w−2 → w−1, transporté sommet à sommet (les 32 492 sommets de surface se correspondent ; nœuds
+   intérieurs par plus proche sommet, comme `adjoint_prep.py`) ; H(w) = H(w−1) × H(w−1)/H(w−2) (rapport d'épaisseur de la
+   semaine précédente) ; cœur : tenseur mesuré w−2 → w−1 ; champs c, k : coefficients de la loi ajustés en 1, cartes de
+   profondeur de l'atlas w−1 (comme `tools/full_chain.sh` avec `LAW=1` : coefficients reportés, cartes d'une semaine plus
+   tôt). Un équilibre, sans ajustement, puis évaluation contre l'atlas w.
+3. *Témoin sans ajustement (variante 2, presque gratuit)* : même prédiction avec la table **mesurée** w−2 → w−1 au lieu
+   de la table ajustée (persistance de la croissance mesurée) : dit ce qu'apporte l'ajustement par rapport à un report
+   brut.
+
+Tableau visé : écart rigide RMS / corrélation / profondeur pour persistance, bras mesuré, bras estimé (et témoin), même
+repère, gain face à la persistance et seuil d'E33. Réserve à écrire : la croissance d'une semaine est supposée persister
+à la suivante (hypothèse de la prédiction, la même que la chaîne estimée avec `LAW=1`) ; une semaine atypique de
+l'atlas (SG 27 → 28) se reporte sur la suivante.
+
+**Coût estimé (PGX chargée : GPU partagé avec medoxide et E56).** Mesuré ailleurs : un ajustement d'une semaine de la
+chaîne `paper_r0857` (115 778 nœuds) dure 33 à 76 min (SG 25 à 36 ; SG 22, premier ajustement depuis le repos, 4 h) ;
+les maillages réinitialisés ont 1,5 à 2,3 fois plus de nœuds (170 000 à 272 000) ; un équilibre du bras mesuré a pris
+environ 12 min par semaine au repos. Estimation : maillage et tables w−2, 10 à 20 min ; ajustement 1,5 à 4 h (taille ×2,
+GPU partagé ; départ depuis le repos comme SG 22 : borne haute) ; prédiction et témoin, 2 × 15 à 45 min. **Par semaine :
+2 à 5 h ; quatre semaines : 8 à 20 h**, à lancer semaine par semaine en tmux (`calc-E70`), SG 26 d'abord pour valider la
+chaîne d'outils.
+
+**Variantes** (question dans l'étape E70) :
+
+1. **Ajustement sur w−2 → w−1, prédiction de w−1 → w avec tables reportées, témoin mesuré reporté** (ci-dessus).
+   Égalité d'information exacte avec la persistance, options de `paper_chain.sh` reprises. 8 à 20 h ; code : un outil
+   de report des tables (a ajusté, H, cœur, coefficients de la loi) d'un maillage réinitialisé à l'autre, petit.
+2. **Témoin seul : croissance mesurée de la semaine précédente reportée, sans ajustement.** Égalité d'information, mais
+   ne dit rien de l'ajustement (ni de la loi de champs) : c'est « le modèle + persistance de la croissance ». 2 à 4 h
+   pour les quatre semaines (maillages w−2 et un équilibre par semaine).
+3. **Ajustement sur la semaine visée (w−1 → w) depuis l'atlas w−1**, options de `paper_chain.sh` : l'analogue estimé du
+   bras mesuré, sans report ; mesure ce que la loi ajustée reproduit d'une semaine, **pas** une prédiction (la cible est
+   lue, comme dans le bras mesuré). 4 à 14 h. Ne répond pas au critère d'égalité d'information.
+
+Recommandation : **1** (c'est le critère d'E35 et d'E70 ; le témoin 2 y est inclus pour un surcoût d'environ 10 %).
+
 ### Hémisphère droit : maillage SG 21 et entrées (E34, tâche 4, 19 novembre 2026)
 
 **Recette** : `tools/hemi_chain.sh` (`HEMI=right`), qui enchaîne les outils du gauche rendus indifférents au côté
