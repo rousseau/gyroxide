@@ -1124,7 +1124,7 @@ Table 1 à 0,857 (`out/scorecard/t1_r0857/measured_<SG>.json`) :
 | SG | persistance (même repère) | réinitialisée, mesurée | chaîne mesurée depuis SG 21 | gain réinit. / persistance (écart rigide) |
 |---|---|---|---|---|
 | 26 | 1,02 / 0,976 / 0,68 | 0,20 / 0,984 / 0,71 | 0,51 / 0,836 / 0,64 | -80 % |
-| 28 | 0,98 / 0,962 / 0,89 | équilibre non convergé | 1,15 / 0,653 / 0,72 | — |
+| 28 | 0,98 / 0,962 / 0,89 | pas d'équilibre (table de l'atlas 27 → 28, E69) | 1,15 / 0,653 / 0,72 | — |
 | 30 | 0,99 / 0,961 / 1,20 | 0,36 / 0,973 / 1,27 | 1,80 / 0,484 / 0,78 | -64 % |
 | 33 | 0,77 / 0,964 / 1,84 | 0,32 / 0,972 / 1,89 | 2,41 / 0,354 / 0,87 | -58 % |
 | 36 | 0,39 / 0,986 / 2,25 | 0,20 / 0,989 / 2,27 | 2,66 / 0,307 / 0,92 | -48 % |
@@ -1139,15 +1139,29 @@ mesure donc ce que le modèle sait faire d'une semaine de croissance parfaitemen
 comparaison à égalité d'information avec la persistance, qui ignore la croissance, est celle du bras **estimé**
 (non fait, voir plus bas). La profondeur de sillon du modèle est inférieure de 3 à 10 % à celle de l'atlas (×0,974 à ×0,900).
 
-**SG 28 (semaine de départ 27) : équilibre non convergé, pas de résultat.** Le Newton ne bouge pas :
-|F| 3,027e-2 → 3,027e-2, aucun pas de la recherche linéaire ne fait baisser |F| quel que soit l'amortissement (de 1,9e-4
-à 1,9e2, `NEWTON_DEBUG=1`, CG convergé à chaque fois), donc la mesure de la ligne « mesurée » de SG 28 serait celle de la
-persistance (écart identique au chiffre près, 0,98 mm) et n'est pas retenue. Deux relances : même maillage (même
-résultat, déterministe), maillage voisin (volume maximal 3,6e-6, 148 484 nœuds : |F| 3,115e-2 → 3,115e-2, même table a,
-intervalle [−0,166 ; 0,286]) ; le défaut vient donc de la table de croissance de la semaine 27 → 28, non du maillage. Les
-quatre autres semaines du même protocole (SG 26, 30, 33, 36) convergent à |F| ≈ 3e-5. Piste non suivie : examiner la
-table a (valeurs extrêmes, autocontacts) et les paires de contact de la semaine 28 ; ni le code ni la table n'ont été
-modifiés.
+**SG 28 (semaine de départ 27) : pas d'équilibre, pas de résultat (E35, E69).** Avec le protocole des autres semaines
+(`--relax0 0`, Newton-LM), le Newton ne bouge pas (|F| 3,027e-2 → 3,027e-2, même résultat sur un maillage voisin). E69
+(3 décembre) en a établi la cause :
+
+- **un défaut numérique, corrigé** (`adjoint_week`, branche `e69-equilibre-sg28`) : `set_state` ne reconstruit pas les
+  paires de contact ; sans pas amorti, |F| de départ et le premier Newton utilisaient des paires périmées, la recherche
+  linéaire des paires rafraîchies (limite de la recherche quand α → 0 : 4,4e-2 contre 3,027e-2 de référence ; aucun pas
+  ne pouvait être accepté). Corrigé, un pas passe (4,448e-2 → 4,278e-2), puis le Newton bloque de nouveau ;
+- **la cause de fond, dans la table de croissance de l'atlas** : un foyer de 64 sommets d'un seul tenant (environ
+  3 × 4 × 5 mm) où l'atlas contracte la surface de SG 27 à 28 : a jusqu'à −0,166 (√(aire 28 / aire 27) − 1 brut : −0,24
+  en moyenne, −0,32 au minimum, le minimum de toute la surface ; 64 sommets sous −0,1 contre 0, 8 et 5 pour 26 → 27,
+  28 → 29 et 31 → 32, dont les minimums sont −0,075, −0,107 et −0,108). Aux mêmes sommets, a vaut +0,10 à SG 29 et +0,13
+  à SG 32 : contraction transitoire, très probablement un défaut de correspondance des sommets de l'atlas entre SG 27
+  et 28, pas une croissance ;
+- **le mécanisme** : cette compression rend l'état instable ; le CG rencontre une courbure négative, et le pas de Newton
+  (|δ| = 1,43 en unités normalisées) se concentre à 85 % (|δ|²) à moins de 3 mm du foyer, où |F| monte à 7e3 pour α = 1.
+  La force de départ, elle, est diffuse (2 % près du foyer). Autocontacts du maillage de départ, connexité et NaN des
+  tables : écartés.
+
+Décision de François (3 décembre) : relaxation amortie avant Newton (`--relax0 3000`), table inchangée ; sinon ligne vide.
+La relaxation diverge (état NaN après les 3000 pas amortis, `out/E69/sg28/run.log`) : **la ligne SG 28 reste vide** ; la
+table 27 → 28 de l'atlas n'est pas utilisable telle quelle pour ce bras (la corriger changerait la croissance mesurée,
+donc la définition). Diagnostic : `out/E69/diag{,2,3}/` (`NEWTON_DEBUG`, `NEWTON_DUMP`).
 
 ### Hémisphère droit : maillage SG 21 et entrées (E34, tâche 4, 19 novembre 2026)
 
