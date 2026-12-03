@@ -14,7 +14,10 @@ nœuds de surface sont scindés (`tools/split_boundary_tets.py`). Une semaine de
   U  = étirement du cœur de w-1 à w : déplacement de la surface blanche lissé à l'échelle des lobes (200 passes),
        prolongé harmoniquement à l'intérieur, étirement droit par tétraèdre moyenné aux nœuds (comme
        `tools/atlas_core_tensors.py`, mais relatif à w-1).
-Deux nœuds de temps (t = 0 : état de référence, t = 1 : une semaine plus tard). Écrit dans <dossier> :
+Deux nœuds de temps (t = 0 : état de référence, t = 1 : une semaine plus tard).
+--growth-week P (bras estimé, E70) : la croissance de la semaine vient des atlas P -> P+1 (connus) au lieu de w-1 -> w :
+  a = celle de P -> P+1 ; h à w = h(w-1) x h(P+1) / h(P) ; U = déplacement de la surface blanche de P à P+1, prolongé dans
+  le maillage de w-1. Maillage, état de repos et cible (atlas w) inchangés : c'est la « croissance mesurée reportée ». Écrit dans <dossier> :
   mesh_s.mesh (+ .json, .gr.txt, .nodal_a.npy, .nodal_h.npy, .nodal_core.npy), prep/ (cible = atlas w brut dans le
   repère du maillage, cortex, arêtes, faces, owner, theta0), ckpt/ (état au repos, t = 1), config.toml.
 Pas de dépendance à pyvista, tetgen (module Python) ni nibabel : numpy et scipy.
@@ -99,8 +102,10 @@ def main():
     ap.add_argument("--core-smooth", type=int, default=200)
     ap.add_argument("--h-min", type=float, default=0.3)
     ap.add_argument("--mu-white", type=float, default=1.167, help="mu_white de la configuration (mu_gray = 1) : 0,857 -> 1,167")
+    ap.add_argument("--growth-week", type=int, help="semaine P : croissance de P à P+1 reportée sur w-1 -> w (bras estimé, E70)")
     args = ap.parse_args()
     w0, w1 = args.prev, args.prev + 1
+    g0 = args.growth_week if args.growth_week is not None else w0
     out = Path(args.out)
     (out / "prep").mkdir(parents=True, exist_ok=True)
     frame = json.loads((ROOT / "data/meshes/w21_left_610k.json").read_text())
@@ -164,9 +169,16 @@ def main():
         t = 0.5 * np.linalg.norm(np.cross(p[tri[:, 1]] - p[tri[:, 0]], p[tri[:, 2]] - p[tri[:, 0]]), axis=1)
         return np.bincount(tri.ravel(), weights=np.repeat(t / 3, 3), minlength=ns)
 
-    a_row = np.sqrt(smooth(vertex_area(pial1)) / smooth(vertex_area(pial0))) - 1
+    gp0, gp1 = (pial0, pial1) if g0 == w0 else (surface(g0, "pial")[0], surface(g0 + 1, "pial")[0])
+    gw0, gw1 = (wm0, wm1) if g0 == w0 else (surface(g0, "wm")[0], surface(g0 + 1, "wm")[0])
+    a_row = np.sqrt(smooth(vertex_area(gp1)) / smooth(vertex_area(gp0))) - 1
     h0 = np.maximum(smooth(np.linalg.norm(pial0 - wm0, axis=1)), args.h_min) / d0
-    h1 = np.maximum(smooth(np.linalg.norm(pial1 - wm1, axis=1)), args.h_min) / d0
+    if g0 == w0:
+        h1 = np.maximum(smooth(np.linalg.norm(pial1 - wm1, axis=1)), args.h_min) / d0
+    else:
+        hg0 = np.maximum(smooth(np.linalg.norm(gp0 - gw0, axis=1)), args.h_min)
+        hg1 = np.maximum(smooth(np.linalg.norm(gp1 - gw1, axis=1)), args.h_min)
+        h1 = h0 * hg1 / hg0
     A = np.stack([to_nodes(np.zeros(ns)), to_nodes(a_row)])
     H = np.stack([to_nodes(h0), to_nodes(h1)])
     np.save(str(base) + ".nodal_a.npy", A)
@@ -174,7 +186,7 @@ def main():
 
     # cœur : étirement de la surface blanche de w-1 à w, prolongé harmoniquement
     S = 0.5 * sp.identity(ns) + 0.5 * sp.diags(1 / deg) @ a_sm
-    us = tf(wm1) - tf(wm0)
+    us = tf(gw1) - tf(gw0)
     for _ in range(args.core_smooth):
         us = S @ us
     pairs = np.concatenate([tets[:, [i, j]] for i in range(4) for j in range(i + 1, 4)])
@@ -234,7 +246,7 @@ def main():
         cfg = re.sub(rf'"data/meshes/w21_left_610k_s\.{key}\.npy"', f'"{base_s}.{key}.npy"', cfg)
     cfg = cfg.replace("data/meshes/w21_left_610k_s.gr.txt", f"{base_s}.gr.txt")
     (out / "config.toml").write_text(cfg)
-    print(f"SG {w0} -> {w1} : {nn} nœuds ({n_s} après scission), {len(tets)} tétraèdres, a médian {np.median(a_row):.3f}, "
+    print(f"SG {w0} -> {w1} (croissance de SG {g0} -> {g0 + 1}) : {nn} nœuds ({n_s} après scission), {len(tets)} tétraèdres, a médian {np.median(a_row):.3f}, "
           f"arête de surface moyenne {e.mean() * d0:.3f} mm, volume min {vol.min():.2e}, {out}")
 
 
