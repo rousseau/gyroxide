@@ -620,7 +620,7 @@ Plus grand écart m/f d'une métrique globale, par semaine : SG 26 : 4.49 % (RMS
 - **Indicateur interne.** L'étirement élastique médian du cœur à SG 30 (journal des chaînes) vaut 0,186 (g), 0,084 (m), 0,070 (f) : g n'est pas convergé à l'intérieur, m et f
   diffèrent de 17 % (cet indicateur n'est pas une métrique du tableau de bord, il n'entre pas dans le critère).
 
-**Résolution de travail proposée (à valider).** Le maillage **m (≈ 0,6 M tétraèdres)** suffit à moins de 1,5 % de f pour toutes les métriques globales à SG 28 et SG 30 (les semaines
+**Résolution de travail proposée (validée le 10 novembre, décision ci-dessous).** Le maillage **m (≈ 0,6 M tétraèdres)** suffit à moins de 1,5 % de f pour toutes les métriques globales à SG 28 et SG 30 (les semaines
 où les plis se forment) et reste au plus à 3,6 % de la référence de 610 k ; g (≈ 0,3 M) est à 6,4 % de m (S200 à SG 24) et 2,3 % (SG 26) pour les écarts rigides et n'est pas assez fin
 à l'intérieur. **Réserve** : à SG 26, m n'est pas à 2 % de f pour les écarts rigides (jusqu'à 4,5 %, soit 0,014 mm) ; une étude de plis fins avant SG 28 devrait utiliser f
 ou l'écart m/f comme barre d'erreur.
@@ -637,7 +637,7 @@ trois maillages sont celles de `tools/mesh_family.py` (200 passes).
 ### Reste à faire pour P03
 
 - Tâche 2 : faite (E37, ci-dessus) ; reste la finesse de 24 par H pour μ_f/μ_s = 20 et 100.
-- Tâche 3 : faite (E38, ci-dessus) : critère de 2 % tenu à SG 28 et 30, non tenu à SG 26 pour les écarts rigides (jusqu'à 4,5 % de 0,3 mm) ; résolution de travail m (≈ 0,6 M) proposée.
+- Tâche 3 : faite (E38, ci-dessus) : critère de 2 % tenu à SG 28 et 30, non tenu à SG 26 pour les écarts rigides (jusqu'à 4,5 % de 0,3 mm) ; **résolution de travail retenue : m (≈ 0,63 M tétraèdres)**, f (≈ 1,62 M) comme barre d'erreur avant SG 28 (décision de François du 10 novembre).
 - Tâche 4 : faite sur SG 21 → 24 et 0,23 semaine en f64 (ci-dessus) ; f32 contre f64 sur les semaines à plis non testé.
 - Tâche 5 : faite, voir « Gradients de l'adjoint en f64 » ci-dessus.
 ### Adjoint des champs par sommet : enquête (V3, 11-12 novembre)
