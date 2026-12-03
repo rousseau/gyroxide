@@ -1225,6 +1225,34 @@ chaîne d'outils.
 
 Recommandation : **1** (c'est le critère d'E35 et d'E70 ; le témoin 2 y est inclus pour un surcoût d'environ 10 %).
 
+#### Bras estimé réinitialisé : SG 26 (E70, 3 décembre, RTX 2080 Ti)
+
+Décision de François (3 décembre) : variante 1, SG 26 d'abord. Calcul sur la RTX (`~/scratch/v3/e70sg26_rtx.sh`, entrées
+et sorties par `garage:dev-oxide/E70/`, rapatriées dans `out/E70/` de la PGX) : maillages de l'atlas 24 (129 521 nœuds,
+718 600 tétraèdres) et 25 (139 620 nœuds, 783 646 tétraèdres) par `week_reset.py` ; ajustement 24 → 25 (cible atlas 25,
+options de `paper_chain.sh`, équilibre de départ `--relax0 0 --lm` : |F| 2,0e-2 → 4,8e-5 ; 60 itérations, écart rigide
+RMS aux sommets 0,169 → 0,154 mm sur l'atlas 25, aucun élément retourné) ; prédiction 25 → 26 par le témoin (croissance
+mesurée 24 → 25 reportée, |F| 2,4e-2 → 2,2e-5) et par l'estimé (a ajusté reporté : médiane 0,041 contre 0,040 mesurée,
+intervalle [−0,022 ; 0,224] ; coefficients de la loi, cartes de l'atlas 25 ; |F| 3,0e-2 → 2,5e-5), aucun élément retourné.
+
+| SG 26 | écart rigide RMS aux sommets (mm) | p95 | corrélation de courbure | profondeur (mm ; atlas 0,76) | face à la persistance |
+|---|---|---|---|---|---|
+| persistance (atlas 25) | 1,015 | 1,60 | 0,976 | 0,68 | — |
+| bras mesuré (E35, lit l'atlas 26) | 0,201 | 0,40 | 0,984 | 0,71 | −80 % |
+| témoin : croissance mesurée 24 → 25 reportée | 0,369 | 0,67 | 0,980 | 0,70 | −64 % |
+| **estimé : ajustement 24 → 25 reporté** | **0,324** | **0,60** | **0,982** | **0,73** | **−68 %** |
+
+À égalité d'information avec la persistance (rien n'est lu sur l'atlas 26), le modèle réinitialisé prédit SG 26 avec
+un écart rigide de 0,32 mm contre 1,02 mm (−68 %, très au-delà du seuil d'E33 de 0,1 %) ; l'ajustement gagne 12 % sur
+le report brut de la croissance mesurée (0,369 → 0,324 mm), et la profondeur de sillon est la plus proche de l'atlas
+(×0,96). Le bras mesuré, qui lit la cible, reste devant (0,20 mm) : c'est la part de l'écart due à l'hypothèse de
+persistance de la croissance d'une semaine sur l'autre. Persistance identique dans les deux constructions (même cible,
+même repère). Une semaine seulement : SG 30, 33, 36 à décider.
+
+**Coût mesuré** (RTX 2080 Ti seule, GPU libre) : compilation 8 min ; maillages 10 min (CPU) ; ajustement 2 h 10
+(60 itérations de 120 à 160 s) ; témoin 18 min ; estimé 28 min ; **environ 3 h de calcul par semaine** (sans la
+compilation), mémoire GPU 10,3 Go sur 11. Sur la PGX chargée, compter 1,5 à 2 fois plus.
+
 ### Hémisphère droit : maillage SG 21 et entrées (E34, tâche 4, 19 novembre 2026)
 
 **Recette** : `tools/hemi_chain.sh` (`HEMI=right`), qui enchaîne les outils du gauche rendus indifférents au côté
