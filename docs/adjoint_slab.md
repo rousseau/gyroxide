@@ -1278,7 +1278,7 @@ la persistance (identique à celle d'E35 à toutes les semaines) :
   sur l'équilibre de référence obtenu par Newton depuis `--relax0 0`) ; non vérifié. `--keep-best` a rendu l'itéré de départ :
   a ajusté = a mesuré reporté, coefficients de la loi nuls, donc **estimé = témoin**. Seule SG 26 a un ajustement effectif
   (60 itérations, −12 % face au témoin).
-- **Coût mesuré** (RTX) : SG 26, 3 h ; SG 30, 33, 36, 40 à 45 min chacune (maillages 10 à 17 min, ajustement sans pas 11 à
+- **Coût mesuré** (RTX) : SG 26, 3 h ; SG 30, 33, 36, 40 à 45 min chacune (maillages 10 à 20 min, ajustement sans pas 11 à
   13 min, témoin 4 à 6 min, estimé 5 à 8 min).
 
 Reste à faire pour le critère d'E70 (estimé) : refaire les ajustements de SG 30, 33, 36 avec `--relax 0` (équilibres d'essai par
