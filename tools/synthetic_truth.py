@@ -24,8 +24,11 @@ import scipy.sparse.linalg as sla
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
-META = json.loads((DATA / "meshes/w21_left_610k_s.json").read_text())
-NS, MM = META["n_surface"], META["maxd_mm"]
+# Lu seulement s'il existe : les données locales manquent en CI, où seul le noyau de tools/laplace_posterior.py est testé
+# (tools/tests/test_laplace_posterior.py) ; les commandes de ce script les exigent.
+_META_PATH = DATA / "meshes/w21_left_610k_s.json"
+META = json.loads(_META_PATH.read_text()) if _META_PATH.exists() else None
+NS, MM = (META["n_surface"], META["maxd_mm"]) if META else (None, None)
 WEEK = 29
 RUN = ROOT / "out/paper_r0857/fit29_lbm"
 PREP = DATA / "full_paper_r0857/prep" / f"w{WEEK}"
