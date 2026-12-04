@@ -1284,6 +1284,44 @@ la persistance (identique à celle d'E35 à toutes les semaines) :
 Reste à faire pour le critère d'E70 (estimé) : refaire les ajustements de SG 30, 33, 36 avec `--relax 0` (équilibres d'essai par
 Newton seul, comme le bras réinitialisé), environ 2 h par semaine sur la RTX ; le témoin, lui, est acquis.
 
+#### Bras estimé réinitialisé : même protocole aux quatre semaines (E121, 4 décembre, RTX)
+
+**Cause du refus de pas à SG 30, 33, 36 (E70)** : `--min-growth 0` relevait à 0, dès le premier essai, les croissances
+mesurées négatives de la table de départ (référence non bornée, essais bornés) : sommets à a < 0, SG 26 569 (minimum
+−0,044), SG 30 1 962 (−0,128), SG 33 2 347 (−0,081), SG 36 3 558 (−0,063). Preuve par `--probe` (sans bornes) à SG 30 : perte
+2,363366 aux pas 1e-6 à 1/32, 2,352262 au pas 1 (prévision linéaire 2,352683), contre 2,3855 au pas 1/32 avec la borne. Les
+pistes « branches d'équilibre » et « paires de contact » sont écartées (même état à 2e-6 mm, mêmes 8 895 paires).
+Correctif : `adjoint_week --min-growth-table` (borne basse = min(borne, valeur de départ) par sommet ; défaut inchangé).
+
+Les quatre semaines refaites avec ce correctif (décision de François du 4 décembre, SG 26 comprise pour un protocole identique ;
+`~/scratch/v3/e121_rtx.sh 30 33 36 26`, 10 h 37 → 15 h 48 UTC ; ajustements d'E70 gardés sous `out/E70/w*/fit_e70`). Chaque
+ajustement prend ses 60 itérations, aucun élément retourné ; écart rigide RMS sur l'atlas w−1 : SG 26 0,169 → 0,145 ; SG 30
+0,311 → 0,260 ; SG 33 0,304 → 0,270 ; SG 36 0,254 → 0,252. Écart rigide RMS aux sommets contre l'atlas w (mm) / corrélation de
+courbure / profondeur (mm), même repère :
+
+| SG | atlas : profondeur | persistance | bras mesuré (lit l'atlas w) | témoin (croissance mesurée reportée) | estimé (ajustement reporté) | estimé / témoin |
+|---|---|---|---|---|---|---|
+| 26 | 0,76 | 1,015 / 0,976 / 0,68 | 0,201 / 0,984 / 0,71 (−80 %) | 0,369 / 0,980 / 0,70 (−64 %) | 0,471 / 0,982 / 0,72 (−54 %) | +28 % |
+| 28 | — | — | pas d'équilibre (E69) | — | — | — |
+| 30 | 1,41 | 0,994 / 0,961 / 1,20 | 0,356 / 0,973 / 1,27 (−64 %) | 0,430 / 0,969 / 1,28 (−57 %) | 0,409 / 0,973 / 1,33 (−59 %) | −5 % |
+| 33 | 2,00 | 0,773 / 0,964 / 1,84 | 0,324 / 0,972 / 1,89 (−58 %) | 0,362 / 0,969 / 1,90 (−53 %) | 0,370 / 0,972 / 1,94 (−52 %) | +2 % |
+| 36 | 2,33 | 0,392 / 0,986 / 2,25 | 0,202 / 0,989 / 2,27 (−48 %) | 0,260 / 0,988 / 2,28 (−34 %) | 0,263 / 0,988 / 2,30 (−33 %) | +1 % |
+
+**Lecture.**
+- À égalité d'information, **le modèle réinitialisé bat la persistance aux quatre semaines, de −33 à −64 %** (estimé et témoin),
+  très au-delà du seuil d'E33 ; corrélation de courbure au niveau de la persistance ou au-dessus ; profondeur plus proche de
+  l'atlas (×0,94 à ×0,99 contre ×0,85 à ×0,97 pour la persistance).
+- **L'ajustement de la semaine précédente n'améliore pas la prédiction** : estimé et témoin sont à quelques pour cent l'un de
+  l'autre à SG 30, 33, 36 (−5 à +2 %), et l'estimé est moins bon à SG 26 (+28 %). L'ajustement colle mieux à la semaine
+  connue (écart sur l'atlas w−1 réduit de 1 à 16 %), mais ce qu'il ajoute à la croissance mesurée ne persiste pas d'une semaine
+  à la suivante. L'ancien estimé de SG 26 (E70, sans le correctif : 0,324 mm, −68 %) montre la même fragilité dans l'autre
+  sens : à une semaine, l'écart entre deux ajustements voisins vaut l'écart entre estimé et témoin.
+- L'écart au bras mesuré (0,06 à 0,17 mm pour le témoin) est le coût de l'hypothèse de persistance de la croissance.
+- **Réserve** : une seule semaine de prédiction, un seul hémisphère, SG 28 vide (E69) ; la persistance de la croissance mesurée
+  (témoin) est le meilleur prédicteur simple trouvé ici.
+
+**Coût** (RTX 2080 Ti) : ajustement 52 à 72 min, estimé 5 à 12 min par semaine ; environ 5 h pour les quatre semaines.
+
 ### Hémisphère droit : maillage SG 21 et entrées (E34, tâche 4, 19 novembre 2026)
 
 **Recette** : `tools/hemi_chain.sh` (`HEMI=right`), qui enchaîne les outils du gauche rendus indifférents au côté
