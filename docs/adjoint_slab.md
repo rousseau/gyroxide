@@ -1163,6 +1163,165 @@ La relaxation diverge (état NaN après les 3000 pas amortis, `out/E69/sg28/run.
 table 27 → 28 de l'atlas n'est pas utilisable telle quelle pour ce bras (la corriger changerait la croissance mesurée,
 donc la définition). Diagnostic : `out/E69/diag{,2,3}/` (`NEWTON_DEBUG`, `NEWTON_DUMP`).
 
+#### Bras estimé réinitialisé : conception (E70, porte, 3 décembre)
+
+**Ce qu'on veut.** Le bras mesuré (E35) bat la persistance de 48 à 80 % mais lit sa croissance sur l'atlas visé : les
+tables a (aire de w−1 à w), H (épaisseur de l'atlas w) et le cœur (tenseur w−1 → w) contiennent la cible. Le bras
+**estimé** doit prédire l'atlas w **sans rien en lire** : tout ce qui entre dans la semaine w−1 → w vient des atlas
+≤ w−1. C'est la seule comparaison à égalité d'information avec la persistance simple (atlas w−1 pris pour l'atlas w).
+
+**Ce qui ne change pas.** Option B (maillage TetGen de l'atlas w−1, état sans contrainte, `tools/week_reset.py`), cœur
+mesuré (sur la semaine connue), μ_g/μ_w = 0,857, même équilibre que le bras mesuré (`adjoint_week --rigid --cumulative
+--theta0-table --relax0 0 --newton 120 --lm --newton-cg 800 --iters 0`, avec le correctif des paires de contact d'E69),
+même évaluation (`gyroxide eval` contre l'atlas w, sur les 32 492 sommets, mêmes cibles que
+`out/reset_r0857/scorecard/persistence_<SG>.json`), même seuil de gain d'E33 (écart rigide 0,1 %, p95 0,5 %,
+corrélation 1,5 %, profondeur 1,3 %). Semaines : **SG 26, 30, 33, 36** ; SG 28 n'a pas d'équilibre même avec la
+croissance mesurée (E69 : table de l'atlas 27 → 28), sa ligne reste vide dans les trois bras.
+
+**Construction proposée (variante 1).** Pour chaque w (semaines de départ w−1 = 25, 29, 32, 35) :
+
+1. *Ajustement sur la semaine connue w−2 → w−1* : maillage de l'atlas w−2 (`week_reset.py w−2` ; nouveaux maillages
+   SG 24, 28, 31, 34), cible l'atlas w−1. Ajustement d'une semaine avec les options de `tools/paper_chain.sh` (semaine
+   SG 22 : `--absolute --multiscale 10:30,0:30 --cumulative --theta0-table --relax 300 --relax0 3000 --newton 40
+   --min-growth 0 --max-step 0.05 --cg 600 --w-vertex 1 --w-normal 1 --w-lap 1 --w-area 0.5 --growth-band 0.5`, loi de
+   champs `--fit-fields c,k --field-band 50 --field-law d30,d3o,un` avec les cartes de profondeur de l'atlas w−2,
+   `--field-law-k` lobaire 40 modes, `--thick-mult --keep-best --select-by loss`, solveur `--newton-cg 600
+   --force-tol 5e-5 --ls-tol 3e-3`, comme l'ajustement SG 22 de la chaîne). Départ de a : la table mesurée w−2 → w−1, comme
+   `--theta0-table` dans la chaîne.
+2. *Prédiction de w−1 → w* : maillage de l'atlas w−1 (ceux d'E35, `out/reset_r0857/w<w−1>/`), tables **reportées** :
+   a(w) = a ajusté de w−2 → w−1, transporté sommet à sommet (les 32 492 sommets de surface se correspondent ; nœuds
+   intérieurs par plus proche sommet, comme `adjoint_prep.py`) ; H(w) = H(w−1) × H(w−1)/H(w−2) (rapport d'épaisseur de la
+   semaine précédente) ; cœur : tenseur mesuré w−2 → w−1 ; champs c, k : coefficients de la loi ajustés en 1, cartes de
+   profondeur de l'atlas w−1 (comme `tools/full_chain.sh` avec `LAW=1` : coefficients reportés, cartes d'une semaine plus
+   tôt). Un équilibre, sans ajustement, puis évaluation contre l'atlas w.
+3. *Témoin sans ajustement (variante 2, presque gratuit)* : même prédiction avec la table **mesurée** w−2 → w−1 au lieu
+   de la table ajustée (persistance de la croissance mesurée) : dit ce qu'apporte l'ajustement par rapport à un report
+   brut.
+
+Tableau visé : écart rigide RMS / corrélation / profondeur pour persistance, bras mesuré, bras estimé (et témoin), même
+repère, gain face à la persistance et seuil d'E33. Réserve à écrire : la croissance d'une semaine est supposée persister
+à la suivante (hypothèse de la prédiction, la même que la chaîne estimée avec `LAW=1`) ; une semaine atypique de
+l'atlas (SG 27 → 28) se reporte sur la suivante.
+
+**Coût estimé (PGX chargée : GPU partagé avec medoxide et E56).** Mesuré ailleurs : un ajustement d'une semaine de la
+chaîne `paper_r0857` (115 778 nœuds) dure 33 à 76 min (SG 25 à 36 ; SG 22, premier ajustement depuis le repos, 4 h) ;
+les maillages réinitialisés ont 1,5 à 2,3 fois plus de nœuds (170 000 à 272 000) ; un équilibre du bras mesuré a pris
+environ 12 min par semaine au repos. Estimation : maillage et tables w−2, 10 à 20 min ; ajustement 1,5 à 4 h (taille ×2,
+GPU partagé ; départ depuis le repos comme SG 22 : borne haute) ; prédiction et témoin, 2 × 15 à 45 min. **Par semaine :
+2 à 5 h ; quatre semaines : 8 à 20 h**, à lancer semaine par semaine en tmux (`calc-E70`), SG 26 d'abord pour valider la
+chaîne d'outils.
+
+**Variantes** (question dans l'étape E70) :
+
+1. **Ajustement sur w−2 → w−1, prédiction de w−1 → w avec tables reportées, témoin mesuré reporté** (ci-dessus).
+   Égalité d'information exacte avec la persistance, options de `paper_chain.sh` reprises. 8 à 20 h ; code : un outil
+   de report des tables (a ajusté, H, cœur, coefficients de la loi) d'un maillage réinitialisé à l'autre, petit.
+2. **Témoin seul : croissance mesurée de la semaine précédente reportée, sans ajustement.** Égalité d'information, mais
+   ne dit rien de l'ajustement (ni de la loi de champs) : c'est « le modèle + persistance de la croissance ». 2 à 4 h
+   pour les quatre semaines (maillages w−2 et un équilibre par semaine).
+3. **Ajustement sur la semaine visée (w−1 → w) depuis l'atlas w−1**, options de `paper_chain.sh` : l'analogue estimé du
+   bras mesuré, sans report ; mesure ce que la loi ajustée reproduit d'une semaine, **pas** une prédiction (la cible est
+   lue, comme dans le bras mesuré). 4 à 14 h. Ne répond pas au critère d'égalité d'information.
+
+Recommandation : **1** (c'est le critère d'E35 et d'E70 ; le témoin 2 y est inclus pour un surcoût d'environ 10 %).
+
+#### Bras estimé réinitialisé : SG 26 (E70, 3 décembre, RTX 2080 Ti)
+
+Décision de François (3 décembre) : variante 1, SG 26 d'abord. Calcul sur la RTX (`~/scratch/v3/e70sg26_rtx.sh`, entrées
+et sorties par `garage:dev-oxide/E70/`, rapatriées dans `out/E70/` de la PGX) : maillages de l'atlas 24 (129 521 nœuds,
+718 600 tétraèdres) et 25 (139 620 nœuds, 783 646 tétraèdres) par `week_reset.py` ; ajustement 24 → 25 (cible atlas 25,
+options de `paper_chain.sh`, équilibre de départ `--relax0 0 --lm` : |F| 2,0e-2 → 4,8e-5 ; 60 itérations, écart rigide
+RMS aux sommets 0,169 → 0,154 mm sur l'atlas 25, aucun élément retourné) ; prédiction 25 → 26 par le témoin (croissance
+mesurée 24 → 25 reportée, |F| 2,4e-2 → 2,2e-5) et par l'estimé (a ajusté reporté : médiane 0,041 contre 0,040 mesurée,
+intervalle [−0,022 ; 0,224] ; coefficients de la loi, cartes de l'atlas 25 ; |F| 3,0e-2 → 2,5e-5), aucun élément retourné.
+
+| SG 26 | écart rigide RMS aux sommets (mm) | p95 | corrélation de courbure | profondeur (mm ; atlas 0,76) | face à la persistance |
+|---|---|---|---|---|---|
+| persistance (atlas 25) | 1,015 | 1,60 | 0,976 | 0,68 | — |
+| bras mesuré (E35, lit l'atlas 26) | 0,201 | 0,40 | 0,984 | 0,71 | −80 % |
+| témoin : croissance mesurée 24 → 25 reportée | 0,369 | 0,67 | 0,980 | 0,70 | −64 % |
+| **estimé : ajustement 24 → 25 reporté** | **0,324** | **0,60** | **0,982** | **0,73** | **−68 %** |
+
+À égalité d'information avec la persistance (rien n'est lu sur l'atlas 26), le modèle réinitialisé prédit SG 26 avec
+un écart rigide de 0,32 mm contre 1,02 mm (−68 %, très au-delà du seuil d'E33 de 0,1 %) ; l'ajustement gagne 12 % sur
+le report brut de la croissance mesurée (0,369 → 0,324 mm), et la profondeur de sillon est la plus proche de l'atlas
+(×0,96). Le bras mesuré, qui lit la cible, reste devant (0,20 mm) : c'est la part de l'écart due à l'hypothèse de
+persistance de la croissance d'une semaine sur l'autre. Persistance identique dans les deux constructions (même cible,
+même repère). Une semaine seulement : SG 30, 33, 36 à décider.
+
+**Coût mesuré** (RTX 2080 Ti seule, GPU libre) : compilation 8 min ; maillages 10 min (CPU) ; ajustement 2 h 10
+(60 itérations de 120 à 160 s) ; témoin 18 min ; estimé 28 min ; **environ 3 h de calcul par semaine** (sans la
+compilation), mémoire GPU 10,3 Go sur 11. Sur la PGX chargée, compter 1,5 à 2 fois plus.
+
+#### Bras estimé réinitialisé : quatre semaines (E70, 3 et 4 décembre, RTX)
+
+SG 30, 33, 36 calculées à la suite sur la RTX (`~/scratch/v3/e70weeks_rtx.sh 30 33 36`, 3 décembre 20 h 53 → 22 h 51 UTC ;
+maillages des atlas 28, 29, 31, 32, 34, 35 par `week_reset.py` sur la RTX, mêmes repère et atlas que la PGX ; sorties
+rapatriées dans `out/E70/`). Écart rigide RMS aux sommets (mm) / corrélation de courbure / profondeur (mm), même repère que
+la persistance (identique à celle d'E35 à toutes les semaines) :
+
+| SG | atlas : profondeur | persistance | bras mesuré (E35, lit l'atlas w) | témoin (croissance mesurée w−2 → w−1 reportée) | estimé (ajustement w−2 → w−1 reporté) |
+|---|---|---|---|---|---|
+| 26 | 0,76 | 1,015 / 0,976 / 0,68 | 0,201 / 0,984 / 0,71 (−80 %) | 0,369 / 0,980 / 0,70 (−64 %) | **0,324 / 0,982 / 0,73 (−68 %)** |
+| 28 | — | — | pas d'équilibre (E69) | — | — |
+| 30 | 1,41 | 0,994 / 0,961 / 1,20 | 0,356 / 0,973 / 1,27 (−64 %) | 0,430 / 0,969 / 1,28 (−57 %) | = témoin (ajustement sans pas accepté) |
+| 33 | 2,00 | 0,773 / 0,964 / 1,84 | 0,324 / 0,972 / 1,89 (−58 %) | 0,362 / 0,969 / 1,90 (−53 %) | = témoin (idem) |
+| 36 | 2,33 | 0,392 / 0,986 / 2,25 | 0,202 / 0,989 / 2,27 (−48 %) | 0,260 / 0,988 / 2,28 (−34 %) | = témoin (idem) |
+
+- **À égalité d'information, le modèle réinitialisé bat la persistance aux quatre semaines** : témoin de −34 % (SG 36) à −64 %
+  (SG 26), très au-delà du seuil d'E33 ; corrélation de courbure au niveau de la persistance ou au-dessus ; profondeur plus
+  proche de l'atlas. L'écart au bras mesuré (0,06 à 0,17 mm) est le coût de l'hypothèse de persistance de la croissance.
+- **L'ajustement n'a pris aucun pas à SG 30, 33, 36** (`out/E70/w{28,31,34}/fit.log`) : dès la première itération, la perte
+  d'essai tend, quand le pas tend vers 0, vers une valeur **plus haute** que la référence (SG 30 : 2,385 contre 2,363 ; même
+  forme aux deux autres), comme pour |F| à SG 28 (E69) : la référence et les essais ne sont pas calculés au même état. La
+  cause probable est `--relax 300` (pas amortis à chaque équilibre d'essai, qui partent du repos de l'atlas et ne retombent pas
+  sur l'équilibre de référence obtenu par Newton depuis `--relax0 0`) ; non vérifié. `--keep-best` a rendu l'itéré de départ :
+  a ajusté = a mesuré reporté, coefficients de la loi nuls, donc **estimé = témoin**. Seule SG 26 a un ajustement effectif
+  (60 itérations, −12 % face au témoin).
+- **Coût mesuré** (RTX) : SG 26, 3 h ; SG 30, 33, 36, 40 à 45 min chacune (maillages 10 à 20 min, ajustement sans pas 11 à
+  13 min, témoin 4 à 6 min, estimé 5 à 8 min).
+
+Reste à faire pour le critère d'E70 (estimé) : refaire les ajustements de SG 30, 33, 36 avec `--relax 0` (équilibres d'essai par
+Newton seul, comme le bras réinitialisé), environ 2 h par semaine sur la RTX ; le témoin, lui, est acquis.
+
+#### Bras estimé réinitialisé : même protocole aux quatre semaines (E121, 4 décembre, RTX)
+
+**Cause du refus de pas à SG 30, 33, 36 (E70)** : `--min-growth 0` relevait à 0, dès le premier essai, les croissances
+mesurées négatives de la table de départ (référence non bornée, essais bornés) : sommets à a < 0, SG 26 569 (minimum
+−0,044), SG 30 1 962 (−0,128), SG 33 2 347 (−0,081), SG 36 3 558 (−0,063). Preuve par `--probe` (sans bornes) à SG 30 : perte
+2,363366 aux pas 1e-6 à 1/32, 2,352262 au pas 1 (prévision linéaire 2,352683), contre 2,3855 au pas 1/32 avec la borne. Les
+pistes « branches d'équilibre » et « paires de contact » sont écartées (même état à 2e-6 mm, mêmes 8 895 paires).
+Correctif : `adjoint_week --min-growth-table` (borne basse = min(borne, valeur de départ) par sommet ; défaut inchangé).
+
+Les quatre semaines refaites avec ce correctif (décision de François du 4 décembre, SG 26 comprise pour un protocole identique ;
+`~/scratch/v3/e121_rtx.sh 30 33 36 26`, 10 h 37 → 15 h 48 UTC ; ajustements d'E70 gardés sous `out/E70/w*/fit_e70`). Chaque
+ajustement prend ses 60 itérations, aucun élément retourné ; écart rigide RMS sur l'atlas w−1 : SG 26 0,169 → 0,145 ; SG 30
+0,311 → 0,260 ; SG 33 0,304 → 0,270 ; SG 36 0,254 → 0,252. Écart rigide RMS aux sommets contre l'atlas w (mm) / corrélation de
+courbure / profondeur (mm), même repère :
+
+| SG | atlas : profondeur | persistance | bras mesuré (lit l'atlas w) | témoin (croissance mesurée reportée) | estimé (ajustement reporté) | estimé / témoin |
+|---|---|---|---|---|---|---|
+| 26 | 0,76 | 1,015 / 0,976 / 0,68 | 0,201 / 0,984 / 0,71 (−80 %) | 0,369 / 0,980 / 0,70 (−64 %) | 0,471 / 0,982 / 0,72 (−54 %) | +28 % |
+| 28 | — | — | pas d'équilibre (E69) | — | — | — |
+| 30 | 1,41 | 0,994 / 0,961 / 1,20 | 0,356 / 0,973 / 1,27 (−64 %) | 0,430 / 0,969 / 1,28 (−57 %) | 0,409 / 0,973 / 1,33 (−59 %) | −5 % |
+| 33 | 2,00 | 0,773 / 0,964 / 1,84 | 0,324 / 0,972 / 1,89 (−58 %) | 0,362 / 0,969 / 1,90 (−53 %) | 0,370 / 0,972 / 1,94 (−52 %) | +2 % |
+| 36 | 2,33 | 0,392 / 0,986 / 2,25 | 0,202 / 0,989 / 2,27 (−48 %) | 0,260 / 0,988 / 2,28 (−34 %) | 0,263 / 0,988 / 2,30 (−33 %) | +1 % |
+
+**Lecture.**
+- À égalité d'information, **le modèle réinitialisé bat la persistance aux quatre semaines, de −33 à −64 %** (estimé et témoin),
+  très au-delà du seuil d'E33 ; corrélation de courbure au niveau de la persistance ou au-dessus ; profondeur plus proche de
+  l'atlas (×0,94 à ×0,99 contre ×0,85 à ×0,97 pour la persistance).
+- **L'ajustement de la semaine précédente n'améliore pas la prédiction** : estimé et témoin sont à quelques pour cent l'un de
+  l'autre à SG 30, 33, 36 (−5 à +2 %), et l'estimé est moins bon à SG 26 (+28 %). L'ajustement colle mieux à la semaine
+  connue (écart sur l'atlas w−1 réduit de 1 à 16 %), mais ce qu'il ajoute à la croissance mesurée ne persiste pas d'une semaine
+  à la suivante. L'ancien estimé de SG 26 (E70, sans le correctif : 0,324 mm, −68 %) montre la même fragilité dans l'autre
+  sens : à une semaine, l'écart entre deux ajustements voisins vaut l'écart entre estimé et témoin.
+- L'écart au bras mesuré (0,06 à 0,17 mm pour le témoin) est le coût de l'hypothèse de persistance de la croissance.
+- **Réserve** : une seule semaine de prédiction, un seul hémisphère, SG 28 vide (E69) ; la persistance de la croissance mesurée
+  (témoin) est le meilleur prédicteur simple trouvé ici.
+
+**Coût** (RTX 2080 Ti) : ajustement 55 à 81 min, estimé 5 à 12 min par semaine ; environ 5 h pour les quatre semaines.
+
 ### Hémisphère droit : maillage SG 21 et entrées (E34, tâche 4, 19 novembre 2026)
 
 **Recette** : `tools/hemi_chain.sh` (`HEMI=right`), qui enchaîne les outils du gauche rendus indifférents au côté
