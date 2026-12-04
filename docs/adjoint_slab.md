@@ -1320,7 +1320,7 @@ courbure / profondeur (mm), même repère :
 - **Réserve** : une seule semaine de prédiction, un seul hémisphère, SG 28 vide (E69) ; la persistance de la croissance mesurée
   (témoin) est le meilleur prédicteur simple trouvé ici.
 
-**Coût** (RTX 2080 Ti) : ajustement 52 à 72 min, estimé 5 à 12 min par semaine ; environ 5 h pour les quatre semaines.
+**Coût** (RTX 2080 Ti) : ajustement 55 à 81 min, estimé 5 à 12 min par semaine ; environ 5 h pour les quatre semaines.
 
 ### Hémisphère droit : maillage SG 21 et entrées (E34, tâche 4, 19 novembre 2026)
 
