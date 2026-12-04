@@ -673,6 +673,10 @@ impl Problem {
             self.sim.step();
         }
         let mut x = self.sim.positions();
+        // Paires de contact de l'état de départ (E69) : set_state ne les reconstruit pas ; sans pas amorti
+        // (--relax0 0), |F| de départ et Newton utilisaient les paires d'un autre état, alors que la recherche
+        // linéaire les rafraîchit : aucun pas n'était accepté (SG 27 -> 28 du bras réinitialisé).
+        self.sim.refresh_contact();
         self.build_preconditioner(&x);
         let norm = |f: &[[f64; 3]]| {
             f.iter()
@@ -682,6 +686,13 @@ impl Problem {
         };
         let mut f = self.sim.total_force(&x);
         let r0 = norm(&f);
+        // NEWTON_DUMP=<dossier> (diagnostic) : force de départ par nœud (f0.npy, n x 3) et état (x0.npy).
+        if let Some(d) = std::env::var_os("NEWTON_DUMP") {
+            let d = PathBuf::from(d);
+            std::fs::create_dir_all(&d).unwrap();
+            save_rows(d.join("f0.npy"), &f);
+            save_rows(d.join("x0.npy"), &x);
+        }
         let mut rn = r0;
         self.last_newton = 0;
         // Levenberg-Marquardt fallback: when no step of the line search lowers |F| (negative
@@ -703,6 +714,9 @@ impl Problem {
                     self.last_newton
                 );
             }
+            if let Some(d) = std::env::var_os("NEWTON_DUMP") {
+                save_rows(PathBuf::from(d).join(format!("delta_{}.npy", self.last_newton)), &delta);
+            }
             let mut accepted = false;
             for alpha in [1.0, 0.5, 0.25, 0.125, 0.0625, 0.03125] {
                 let xt: Vec<[f64; 3]> = x
@@ -714,6 +728,9 @@ impl Problem {
                 self.sim.refresh_contact();
                 let ft = self.sim.total_force(&xt);
                 let rt = norm(&ft);
+                if std::env::var_os("NEWTON_DEBUG").is_some() {
+                    println!("  alpha {alpha}: |F| {rt:.6e}, |delta| {:.3e}", norm(&delta));
+                }
                 if rt < rn {
                     (x, f, rn) = (xt, ft, rt);
                     accepted = true;
