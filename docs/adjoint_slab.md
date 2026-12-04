@@ -1253,6 +1253,37 @@ même repère). Une semaine seulement : SG 30, 33, 36 à décider.
 (60 itérations de 120 à 160 s) ; témoin 18 min ; estimé 28 min ; **environ 3 h de calcul par semaine** (sans la
 compilation), mémoire GPU 10,3 Go sur 11. Sur la PGX chargée, compter 1,5 à 2 fois plus.
 
+#### Bras estimé réinitialisé : quatre semaines (E70, 3 et 4 décembre, RTX)
+
+SG 30, 33, 36 calculées à la suite sur la RTX (`~/scratch/v3/e70weeks_rtx.sh 30 33 36`, 3 décembre 20 h 53 → 22 h 51 UTC ;
+maillages des atlas 28, 29, 31, 32, 34, 35 par `week_reset.py` sur la RTX, mêmes repère et atlas que la PGX ; sorties
+rapatriées dans `out/E70/`). Écart rigide RMS aux sommets (mm) / corrélation de courbure / profondeur (mm), même repère que
+la persistance (identique à celle d'E35 à toutes les semaines) :
+
+| SG | atlas : profondeur | persistance | bras mesuré (E35, lit l'atlas w) | témoin (croissance mesurée w−2 → w−1 reportée) | estimé (ajustement w−2 → w−1 reporté) |
+|---|---|---|---|---|---|
+| 26 | 0,76 | 1,015 / 0,976 / 0,68 | 0,201 / 0,984 / 0,71 (−80 %) | 0,369 / 0,980 / 0,70 (−64 %) | **0,324 / 0,982 / 0,73 (−68 %)** |
+| 28 | — | — | pas d'équilibre (E69) | — | — |
+| 30 | 1,41 | 0,994 / 0,961 / 1,20 | 0,356 / 0,973 / 1,27 (−64 %) | 0,430 / 0,969 / 1,28 (−57 %) | = témoin (ajustement sans pas accepté) |
+| 33 | 2,00 | 0,773 / 0,964 / 1,84 | 0,324 / 0,972 / 1,89 (−58 %) | 0,362 / 0,969 / 1,90 (−53 %) | = témoin (idem) |
+| 36 | 2,33 | 0,392 / 0,986 / 2,25 | 0,202 / 0,989 / 2,27 (−48 %) | 0,260 / 0,988 / 2,28 (−34 %) | = témoin (idem) |
+
+- **À égalité d'information, le modèle réinitialisé bat la persistance aux quatre semaines** : témoin de −34 % (SG 36) à −64 %
+  (SG 26), très au-delà du seuil d'E33 ; corrélation de courbure au niveau de la persistance ou au-dessus ; profondeur plus
+  proche de l'atlas. L'écart au bras mesuré (0,06 à 0,17 mm) est le coût de l'hypothèse de persistance de la croissance.
+- **L'ajustement n'a pris aucun pas à SG 30, 33, 36** (`out/E70/w{28,31,34}/fit.log`) : dès la première itération, la perte
+  d'essai tend, quand le pas tend vers 0, vers une valeur **plus haute** que la référence (SG 30 : 2,385 contre 2,363 ; même
+  forme aux deux autres), comme pour |F| à SG 28 (E69) : la référence et les essais ne sont pas calculés au même état. La
+  cause probable est `--relax 300` (pas amortis à chaque équilibre d'essai, qui partent du repos de l'atlas et ne retombent pas
+  sur l'équilibre de référence obtenu par Newton depuis `--relax0 0`) ; non vérifié. `--keep-best` a rendu l'itéré de départ :
+  a ajusté = a mesuré reporté, coefficients de la loi nuls, donc **estimé = témoin**. Seule SG 26 a un ajustement effectif
+  (60 itérations, −12 % face au témoin).
+- **Coût mesuré** (RTX) : SG 26, 3 h ; SG 30, 33, 36, 40 à 45 min chacune (maillages 10 à 17 min, ajustement sans pas 11 à
+  13 min, témoin 4 à 6 min, estimé 5 à 8 min).
+
+Reste à faire pour le critère d'E70 (estimé) : refaire les ajustements de SG 30, 33, 36 avec `--relax 0` (équilibres d'essai par
+Newton seul, comme le bras réinitialisé), environ 2 h par semaine sur la RTX ; le témoin, lui, est acquis.
+
 ### Hémisphère droit : maillage SG 21 et entrées (E34, tâche 4, 19 novembre 2026)
 
 **Recette** : `tools/hemi_chain.sh` (`HEMI=right`), qui enchaîne les outils du gauche rendus indifférents au côté
