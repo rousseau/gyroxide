@@ -13,7 +13,8 @@
 # --newton-cg 600 --force-tol 5e-5 --ls-tol 3e-3 among the extra options).
 # MESH (défaut : maillage gauche scindé) et LAWDIR (défaut data/full/law) : autre hémisphère (E34).
 # DATA=data/full_<x> (tools/make_full.py, config configs/mu_test/mu2_full_<x>.toml): other inputs, fits
-# in OUTD (default out/full); NEWTON (default 40) and RELAX0 (default 3000): Newton iterations and
+# in OUTD (default out/full); CFGDIR (défaut configs/mu_test) : dossier des configurations, celle de base
+# mu2_<DATA>.toml lue et les reports mu2_<DATA>_carry_<name><SG>.toml écrits (tools/chain_week.py) ; NEWTON (default 40) and RELAX0 (default 3000): Newton iterations and
 # damped steps before the start equilibrium.
 #   [LAW=1] tools/full_chain.sh <name> <first fitted run (week W0)> W0 W1 [extra adjoint_week options]
 # (extra options are split on spaces: no spaces inside an option value)
@@ -24,6 +25,8 @@ BIN=${BIN:-target/mu/adjoint_week_law2}
 L=${LAWDIR:-data/full/law}   # cartes de la loi (autre hémisphère : LAWDIR=data/full_right/law)
 MESH=${MESH:-data/meshes/w21_left_610k_s.mesh}
 D=${DATA:-data/full}
+CFGDIR=${CFGDIR:-configs/mu_test}
+export CFGDIR
 PREV=${PREV0:-}  # PREV0: carry name of the first run when resuming a chain
 w=$W0
 while [ $w -lt $W1 ]; do
@@ -54,7 +57,7 @@ while [ $w -lt $W1 ]; do
         fi
     fi
     # shellcheck disable=SC2086
-    $BIN configs/mu_test/mu2_$(basename $D)_carry_${NAME}$n.toml $MESH \
+    $BIN $CFGDIR/mu2_$(basename $D)_carry_${NAME}$n.toml $MESH \
         $D/ckpt_w${n}_from_${NAME}$n $D/prep/w$n $OUT \
         --absolute --multiscale 10:30,0:30 --cumulative --theta0-table --relax ${RELAX:-0} --relax0 ${RELAX0:-3000} \
         --newton ${NEWTON:-40} --min-growth 0 --max-step 0.05 --w-vertex 1 --w-normal 1 --w-lap 1 --w-area 0.5 \

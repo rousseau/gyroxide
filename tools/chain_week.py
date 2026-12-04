@@ -5,11 +5,13 @@ week w+1 is the fitted state of week w moved by the full-model displacement betw
     python3 tools/chain_week.py data/slab_cs 27 out/slab_cs/fit27_common075 common075 [prev]
 
 writes <slab>/slab.nodal_a.carry_<name>.npy, <slab>/ckpt_w<w+1>_from_<name>/ and
-configs/mu_test/mu2_slab_<region>_carry_<name>.toml (region: slab directory name after "slab_").
+$CFGDIR/mu2_slab_<region>_carry_<name>.toml (region: slab directory name after "slab_"). CFGDIR (défaut
+configs/mu_test) est aussi le dossier où est lue la configuration de base ; tools/paper_chain.sh le place sous out/.
 With [prev], the fit of week w used the carried table of an earlier link <prev> (several weeks).
 data/full (tools/make_full.py) is the whole hemisphere: its table is the mesh one and its config
 configs/mu_test/mu2_full.toml (data/full_<x>: configs/mu_test/mu2_full_<x>.toml) ; sa table `a` est celle de cette configuration.
 """
+import os
 import re
 import shutil
 import sys
@@ -28,7 +30,8 @@ def main():
     row = w - 21                                    # one knot per week from SG 21
     full = slab.name == "full" or slab.name.startswith("full_")
     stem = f"mu2_{slab.name}" if full else f"mu2_slab_{slab.name.removeprefix('slab_')}"
-    base = Path(f"configs/mu_test/{stem}.toml").read_text()
+    cfgdir = Path(os.environ.get("CFGDIR") or "configs/mu_test")
+    base = (cfgdir / f"{stem}.toml").read_text()
     # hemisphere (tools/hemi.py) : la table de la chaîne entière est celle de la configuration, de l'un ou l'autre côté
     table = Path(re.search(r'^a = "(.*)"', base, re.M).group(1)) if full else slab / "slab.nodal_a.npy"
     prev = sys.argv[5] if len(sys.argv) > 5 else None
@@ -49,7 +52,7 @@ def main():
 
     old = f'a = "{table}"'
     assert old in base, old
-    Path(f"configs/mu_test/{stem}_carry_{name}.toml").write_text(
+    (cfgdir / f"{stem}_carry_{name}.toml").write_text(
         base.replace(old, f'a = "{slab}/slab.nodal_a.carry_{name}.npy"'))
     print(f"carried correction: mean {d.mean():+.3f}, max |d| {abs(d).max():.3f}; start {ck}")
 
