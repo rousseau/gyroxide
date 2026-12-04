@@ -7,6 +7,11 @@
 //!         [--multiscale "k1:n1,k2:n2,..."] [--min-growth a] [--carry]
 //!         [--alpha a --measured a_table.npy] [--fi-weight g]
 //!         [--absolute | --rigid] [--mm-per-unit u] [--tol-mm t] [--pull-target t.npy --pull-k k] [--shift s] [--diag] [--fd-k]
+//!         [--check-steps n]   (--check: number of finite-difference steps, 1 to 3, default 3)
+//!         [--cg-tol r]   (relative residual of the CG solves, default 1e-4)
+//!         [--newton-rel r]   (relative |F| tolerance of the equilibrium Newton, default 1e-3)
+//!         [--newton-kick N]  (full Newton steps taken when no step lowers |F|, on the kink of the midplane force; default 5, 0 = off; V4)
+//!         [--backend wgpu|ndarray]   (default wgpu, f32 ; ndarray: CPU in f64)
 //!
 //! Multi-resolution (coarse to fine) loss, --multiscale "200:4,50:4,10:4,0:4": n1 L-BFGS
 //! iterations on the shape loss of the smoothed surfaces S^k1 x vs S^k1 y (S: neighbour
@@ -66,7 +71,14 @@
 //! Gradient: K lambda = dL/dx (K = -dF/dx, CG with finite-difference products of the total
 //! force), then dL/ds = lambda . dF/ds by one reverse-mode pass of the regular elastic
 //! branch (Burn autodiff). Optimiser: L-BFGS with Armijo backtracking.
-use burn::tensor::{Device, DeviceKind, Tensor, TensorData};
+// Research tool, linted in CI since the gradient test (`--features autodiff`): style lints of the old code are allowed.
+#![allow(
+    clippy::needless_range_loop,
+    clippy::type_complexity,
+    clippy::neg_cmp_op_on_partial_ord,
+    clippy::chunks_exact_to_as_chunks
+)]
+use burn::tensor::{Device, DeviceKind, FloatDType, Tensor, TensorData};
 use gyroxide_mesh::{netgen, vtk};
 use gyroxide_model::{NodalTable, Params, Schedule};
 use gyroxide_sim::algebra::{to_f64, V3};
@@ -133,6 +145,8 @@ struct Problem {
     pre_inv: Vec<[[f64; 3]; 3]>,
     /// Orthonormal vectors projected out of the CG solves (deflated unstable modes).
     deflate: Vec<Vec<[f64; 3]>>,
+    /// Full Newton steps taken when none lowers |F| (kink of the midplane force; --newton-kick, default 5, 0 = off).
+    newton_kick: usize,
     /// Dirichlet nodes (sub-mesh cut): no loss gradient and no adjoint there.
     fixed: Vec<bool>,
     /// Geometric loss terms (face normals, Laplacian coordinates, face areas), if any.
@@ -161,8 +175,11 @@ struct Problem {
     fd_k: bool,
     /// Levenberg-Marquardt fallback of the equilibrium Newton (--lm).
     lm: bool,
-    /// Absolute tolerance on |F| of the Newton iterations of the equilibrium.
+    /// Absolute tolerance on |F| of the Newton iterations of the equilibrium, and the relative one (--newton-rel).
     force_tol: f64,
+    newton_rel: f64,
+    /// Relative residual of the CG solves (--cg-tol, default 1e-4).
+    cg_tol: f64,
 }
 
 fn colour_nodes(n: usize, tets: &[[u32; 4]]) -> Vec<Vec<usize>> {
@@ -689,6 +706,8 @@ impl Problem {
         // and the step retried; it eases back after each accepted step.
         let mut sigma = self.sigma;
         let mut raised = 0;
+        let mut kicks = 0;
+        let mut best = (x.clone(), f.clone(), rn);
         for _ in 0..self.newton {
             // Already converged (e.g. the reference of a line search, from the accepted state): a
             // Newton step on a residual at round-off level only moves the soft modes.
@@ -725,16 +744,40 @@ impl Problem {
                 raised += 1;
                 continue;
             }
+            if !accepted && kicks < self.newton_kick {
+                // V4: no step lowers |F| (the active set of the midplane force at x differs from the one at
+                // the solution: the tangent is that of a kink): take the full step anyway, which changes the
+                // active set, and keep the best iterate seen.
+                kicks += 1;
+                if rn < best.2 {
+                    best = (x.clone(), f.clone(), rn);
+                }
+                let xt: Vec<[f64; 3]> = x
+                    .iter()
+                    .zip(&delta)
+                    .map(|(a, b)| [0, 1, 2].map(|d| a[d] + b[d]))
+                    .collect();
+                self.sim.set_state(&xt, &self.v0, &s);
+                self.sim.refresh_contact();
+                let ft = self.sim.total_force(&xt);
+                let rt = norm(&ft);
+                (x, f, rn) = (xt, ft, rt);
+                continue;
+            }
             if accepted {
                 raised = 0; // at most 6 raises in a row, not per solve
                 if sigma > self.sigma {
                     sigma = (sigma / 3.0).max(self.sigma);
                 }
             }
-            if !accepted || rn < (1e-3 * r0).max(self.force_tol) {
+            if !accepted || rn < (self.newton_rel * r0).max(self.force_tol) {
                 break;
             }
         }
+        if kicks > 0 && best.2 < rn {
+            (x, f, rn) = best;
+        }
+        let _ = &f;
         self.last_residual = (r0, rn);
         self.sim.set_state(&x, &self.v0, &s);
         self.sim.refresh_contact();
@@ -1423,7 +1466,7 @@ impl Problem {
         let mut rr = b2;
         let mut it = 0;
         let (mut best, mut best_rr) = (lam.clone(), rr);
-        while it < iters && rr > 1e-8 * b2 {
+        while it < iters && rr > self.cg_tol * self.cg_tol * b2 {
             let mut kp = if exact { self.k_mul(x, &p) } else { self.k_mul_fd(x, &p) };
             axpy(&mut kp, sigma, &p);
             project(&mut kp);
@@ -1740,13 +1783,19 @@ fn main() {
     let (knots, a_path, a_scale) = (knots.clone(), a_path.clone(), *a_scale);
     let mesh = netgen::read(mesh_path).unwrap();
     let t0 = Instant::now();
-    let mut sim = Simulation::new(mesh.clone(), params.clone(), Device::wgpu(DeviceKind::DefaultDevice)).unwrap();
-    let mut ad = Simulation::new(
-        mesh.clone(),
-        params.clone(),
-        Device::wgpu(DeviceKind::DefaultDevice).autodiff(),
-    )
-    .unwrap();
+    // --backend wgpu (default, f32) | ndarray (CPU, f64: the oracle of the gradient test, tests/adjoint_gradients.rs).
+    let device = match opt("--backend").map(|b| b.to_string_lossy().into_owned()).as_deref() {
+        None | Some("wgpu") => Device::wgpu(DeviceKind::DefaultDevice),
+        Some("ndarray") => {
+            #[allow(deprecated)] // burn-ndarray is deprecated since Burn 0.22 (Device::flex() replaces it)
+            let mut d = Device::ndarray();
+            d.configure(FloatDType::F64).expect("NdArray in f64");
+            d
+        }
+        Some(b) => panic!("--backend {b}: wgpu or ndarray expected"),
+    };
+    let mut sim = Simulation::new(mesh.clone(), params.clone(), device.clone()).unwrap();
+    let mut ad = Simulation::new(mesh.clone(), params.clone(), device.autodiff()).unwrap();
     if let Schedule::Nodal { a, h, core, .. } = &params.schedule {
         let table = || {
             let t = NodalTable::new(
@@ -1898,6 +1947,7 @@ fn main() {
         colours: colour_nodes(mesh.n_nodes(), &mesh.tets),
         pre_inv: Vec::new(),
         deflate: Vec::new(),
+        newton_kick: flag("--newton-kick", 5.0) as usize,
         fixed: dirichlet_mask.clone(),
         geo: None,
         w_vertex: flag("--w-vertex", 1.0),
@@ -1916,6 +1966,8 @@ fn main() {
         fd_k: args.iter().any(|a| a == "--fd-k"),
         lm: args.iter().any(|a| a == "--lm"),
         force_tol: flag("--force-tol", 1e-5),
+        newton_rel: flag("--newton-rel", 1e-3),
+        cg_tol: flag("--cg-tol", 1e-4),
     };
     println!("{} colours for the block-Jacobi preconditioner", p.colours.len());
     if p.thick_mult {
@@ -2853,7 +2905,53 @@ fn main() {
             .iter()
             .map(|v| -0.01 * flag("--check-scale", 1.0) * v / gmax)
             .collect();
-        for h in [0.5, 1.0, 2.0] {
+        // Active set of the midplane force at the base equilibrium (V4): nodes with a non-zero
+        // y force, offset |y - midplane| in units of the mesh spacing.
+        if let Some(mpy) = p.sim.params.contact.midplane {
+            let pr = &p.sim.params;
+            let (a, kb, hc) = (pr.dynamics.mesh_spacing, pr.material.bulk, pr.repulsive_skin());
+            let c = a * a * kb / hc;
+            let fy: Vec<f64> = p.sim.non_elastic_force(&x).iter().map(|r| r[1]).collect();
+            let mut off: Vec<f64> = fy.iter().filter(|v| **v != 0.0).map(|v| v.abs() / c / a).collect();
+            off.sort_by(|u, v| u.partial_cmp(v).unwrap());
+            let q = |f: f64| {
+                off.get(((off.len() as f64 - 1.0) * f) as usize)
+                    .copied()
+                    .unwrap_or(f64::NAN)
+            };
+            let ymax = x.iter().map(|r| r[1]).fold(f64::MIN, f64::max);
+            let ymin = x.iter().map(|r| r[1]).fold(f64::MAX, f64::min);
+            println!(
+                "midplane {mpy}: {} nodes with a force (of {}), offset/a: min {:.3e} p10 {:.3e} median {:.3e} p90 {:.3e} max {:.3e}; y range of the nodes [{ymin:.6}, {ymax:.8}]",
+                off.len(), x.len(), q(0.0), q(0.1), q(0.5), q(0.9), q(1.0)
+            );
+            println!(
+                "midplane: nodes with offset/a below 1e-4, 1e-3, 1e-2, 1e-1: {:?}",
+                [1e-4, 1e-3, 1e-2, 1e-1].map(|t| off.iter().filter(|v| **v < t).count())
+            );
+        }
+        let l0 = {
+            let xb = p.equilibrium(&theta, &x, 2 * relax);
+            let (a, b, _) = p.loss(&xb, &theta);
+            a + b
+        };
+        let l0b = {
+            let xb = p.equilibrium(&theta, &x, 2 * relax);
+            let (a, b, _) = p.loss(&xb, &theta);
+            a + b
+        };
+        println!(
+            "check base loss: {l0:.8e} (second evaluation {l0b:.8e}); residual {:?}",
+            p.last_residual
+        );
+        let hs: Vec<f64> = match std::env::var("CHECK_HS") {
+            Ok(v) => v.split(',').map(|t| t.parse().unwrap()).collect(),
+            Err(_) => [0.5, 1.0, 2.0]
+                .into_iter()
+                .take(flag("--check-steps", 3.0) as usize)
+                .collect(),
+        };
+        for h in hs {
             let tp: Vec<f64> = theta.iter().zip(&dir).map(|(a, d)| a + h * d).collect();
             let tm: Vec<f64> = theta.iter().zip(&dir).map(|(a, d)| a - h * d).collect();
             let xp = p.equilibrium(&tp, &x, 2 * relax);
@@ -2868,8 +2966,30 @@ fn main() {
             };
             let fd = (lp - lm) / (2.0 * h);
             let an: f64 = g.iter().zip(&dir).map(|(a, b)| a * b).sum();
+            if p.sim.params.contact.midplane.is_some() {
+                let act = |xs: &[[f64; 3]]| {
+                    let f = p.sim.non_elastic_force(xs);
+                    let n = f.iter().filter(|r| r[1] != 0.0).count();
+                    let m = f.iter().fold(0.0f64, |m, r| m.max(r[1].abs()));
+                    (n, m)
+                };
+                println!(
+                    "check-detail h = {h}: midplane nodes with a force (count, max |f_y|): base {:?}, +h {:?}, -h {:?}",
+                    act(&x),
+                    act(&xp),
+                    act(&xm)
+                );
+            }
+            println!("check-detail h = {h}: loss at +h {lp:.8e}, at -h {lm:.8e}");
             println!(
-                "check h = {h}: finite difference {fd:.4e}, adjoint {an:.4e}, ratio {:.3}; |F| {:.2e} -> {:.2e}",
+                "check-detail h = {h}: one-sided finite differences, forward {:.6e} (ratio {:.6}), backward {:.6e} (ratio {:.6})",
+                (lp - l0) / h,
+                (lp - l0) / h / an,
+                (l0 - lm) / h,
+                (l0 - lm) / h / an
+            );
+            println!(
+                "check h = {h}: finite difference {fd:.6e}, adjoint {an:.6e}, ratio {:.6}; |F| {:.2e} -> {:.2e}",
                 fd / an,
                 p.last_residual.0,
                 p.last_residual.1
