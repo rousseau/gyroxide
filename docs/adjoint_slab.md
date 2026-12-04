@@ -1352,3 +1352,40 @@ de c et k, quelle que soit la qualité de H ; ni que Lanczos serait inutilisable
 1,4 % entre ε = 4e-3 et 8e-3 : les grandes valeurs propres, qui portent la mise à jour de rang faible de la formule de Woodbury, sont
 mieux connues que le bruit de H u ne le laisse craindre ; les petites, qui fixent l'incertitude des directions mal contraintes, sont celles que le
 bruit abîme).
+
+#### Lanczos tel quel, valeurs de Ritz : non stables, P04 close sans Laplace (E56, 3 et 4 décembre)
+
+**Décision de François (19 novembre)** : Lanczos tel quel, lu avec réserve ; contrôle : stabilité des valeurs de Ritz entre 40 et
+80 pas et entre deux ε ; si elles tiennent, écart type par sommet de c et k ; sinon P04 close sans Laplace, sans nouvelle
+question. Calcul (PGX, `~/scratch/v3/e56lz.sh`, 3 décembre 14 h 21 → 22 h 14 UTC, environ 4 min 20 s par produit, GPU partagé
+avec medoxide) : Lanczos à réorthogonalisation complète sur (c, k), a figé, point `syn2`, ε = 4e-3, 80 pas
+(`out/E56/ck_lanczos/`) ; puis 40 pas à ε = 8e-3, même vecteur de départ (`out/E56/ck_lanczos_e8/`). Valeurs de Ritz : valeurs
+propres de la tridiagonale (`lanczos_{alpha,beta}.npy`) tronquée à 40 ou 80 pas.
+
+| rang | ε = 4e-3, 80 pas | ε = 4e-3, 40 pas | ε = 8e-3, 40 pas | 40 contre 80 pas | 4e-3 contre 8e-3 |
+|---|---|---|---|---|---|
+| 1 | 92,81 | 92,81 | 28,35 | 0,0 % | **69,5 %** |
+| 2 | 4,183 | 4,183 | 4,423 | 0,0 % | 5,7 % |
+| 3 | 2,547 | 2,547 | 3,760 | 0,0 % | **47,6 %** |
+| 4 | 2,260 | 2,260 | 2,365 | 0,0 % | 4,6 % |
+| 5 | 1,873 | 1,873 | 1,936 | 0,0 % | 3,3 % |
+| 6 à 15 | 1,77 à 0,76 | idem (rang 15 : 3,6 %) | 1,79 à 0,77 | ≤ 3,6 % | 0,5 à 10,2 % |
+| plus petite | **−6,82** | −6,82 | −1,45 | | |
+
+- **Entre 40 et 80 pas** : les quinze plus grandes valeurs de Ritz ont convergé (écart nul jusqu'au rang 14, 3,6 % au rang 15) ;
+  Lanczos lui-même n'est pas en cause.
+- **Entre ε = 4e-3 et 8e-3 : non stables.** La plus grande valeur change d'un facteur 3,3 (92,8 → 28,4) et la troisième de 48 % ;
+  les rangs 4 à 15 restent entre 0,5 et 10 %.
+- **La hessienne n'est pas positive** : 8 valeurs de Ritz négatives sur 80 à ε = 4e-3, jusqu'à −6,82 (7,4 % de la plus grande),
+  4 sur 40 à ε = 8e-3 (−1,45). Au minimum de la perte, la hessienne conditionnelle devrait être positive : ces directions sont
+  le bruit du produit hessien-vecteur (équilibres à |F| ≈ 1e-5, paires de contact et nœuds du plan médian qui changent d'un
+  équilibre à l'autre), le même que celui des tests de symétrie.
+
+**Verdict, règle du 19 novembre appliquée : les valeurs de Ritz ne tiennent pas, P04 est close sans Laplace.**
+L'approximation de Laplace (écart type par sommet de c et k, rapport écart type / variation par échelle) **n'est pas obtenue, à
+cause du bruit de l'équilibre** : la hessienne par différences de gradients adjoints n'est ni symétrique à 5 % (tests du
+18 et du 19 novembre) ni indépendante de ε, et elle a des valeurs propres négatives. L'identifiabilité de P04 s'appuie donc sur les
+sensibilités (E46), les indices de Sobol et la récupération synthétique (E11, β = 1e-5) ; **a reste non identifié** (E11).
+`tools/laplace_posterior.py` reste validé sur le cas connu 8 × 8 et n'a pas servi. Piste si P07 en a besoin : réduire le bruit des
+équilibres (tolérance de Newton plus serrée, ensemble de contact gelé entre les deux équilibres d'un produit) avant tout autre
+Lanczos, ou un Kalman d'ensemble, sans dérivée.
