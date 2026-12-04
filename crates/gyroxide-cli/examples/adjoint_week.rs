@@ -2088,6 +2088,10 @@ fn main() {
         .iter()
         .position(|a| a == "--min-growth")
         .map(|i| args[i + 1].parse::<f64>().unwrap());
+    // --min-growth-table (E121) : la borne basse de --min-growth devient min(borne, valeur de départ theta0) par sommet.
+    // Sans elle, une table de départ négative (croissance mesurée négative, tables des bras réinitialisés) est relevée à
+    // la borne dès le premier essai : la perte saute au pas nul et aucun pas n'est accepté (SG 30, 33, 36 d'E70).
+    let min_growth_table = args.iter().any(|a| a == "--min-growth-table");
     let carry = args.iter().any(|a| a == "--carry");
     let growth_band = flag("--growth-band", 0.0);
     let field_band = flag("--field-band", 0.3);
@@ -3029,8 +3033,8 @@ fn main() {
             for _ in 0..6 {
                 tn = theta.iter().zip(&dir).map(|(a, d)| a + step * d).collect();
                 if let Some(lo) = min_growth {
-                    for v in tn[..p.na].iter_mut() {
-                        *v = v.max(lo);
+                    for (v, m) in tn[..p.na].iter_mut().zip(&theta0) {
+                        *v = v.max(if min_growth_table { lo.min(*m) } else { lo });
                     }
                 }
                 for v in tn[p.na..].iter_mut() {
