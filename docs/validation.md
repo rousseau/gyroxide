@@ -308,7 +308,7 @@ s'arrêtait sur « non-finite state at step 500 » dès c = 0,5 (a = c × arête
 - **Correction (décision de François du 4 décembre)** : retirer ces tétraèdres (`gyroxide-mesh::clean::remove_boundary_slivers`,
   appliqué par `gyroxide mesh` après TetGen, `--sliver-height`, et par `gyroxide clean` sur un maillage existant). La surface
   ne bouge que de leur hauteur (même nombre de faces, toujours fermée). **Résultat : 20 000 pas à c = 0,5 sans NaN ni élément
-  retourné** (t = 0,066, 643 s, 32 ms par pas ; volume normalisé 0,849 → 1,011, aire 11,80 → 13,93), contre un NaN au pas 14
+  retourné** (t = 0,066, 643 s, 32 ms par pas ; au pas 19 000 : volume normalisé 0,849 → 1,011, aire 11,80 → 13,93), contre un NaN au pas 14
   avant nettoyage.
 - **CORTET : une autre cause, le contact.** Pas de tétraèdre plat (hauteur minimale 2,8e-2 mm) ; dès le pas 1, 40 nœuds de
   surface sautent de 0,18 (unités normalisées) et 47 éléments se retournent ; sans contact, 600 pas tenus à c = 0,5 ; raccourcir
