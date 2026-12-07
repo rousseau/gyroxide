@@ -1428,3 +1428,287 @@ anatomique entre deux hémisphères : les écarts qui le dépassent disent que l
   Reste la décision sur la valeur unique du rapport dans les trois bras (voir ci-dessus).
 - Tâche 4 : faite (E34). Maillage SG 21 droit, chaînes mesurée et estimée à 0,857 (sélection `loss`) et Table 1 droite face à la gauche, chaque côté sur ses propres cibles (voir ci-dessus) : même classement des trois bras qu'à gauche ; SG 28 estimé moins bon à droite. Non fait : le contrôle à l'œil du mur médial droit.
 - Tâche 5 : bras de persistance équitable. Fait : bras mesuré réinitialisé, SG 26, 30, 33, 36 (SG 28 : équilibre non convergé). Reste : le bras estimé réinitialisé (un ajustement d'une semaine depuis l'atlas w−1), SG 28, les six autres semaines.
+
+## Identifiabilité et incertitude (P04, E11, première tranche : vérité synthétique à SG 29)
+
+**Protocole** (`tools/synthetic_truth.py`, sorties `out/E11/syn1/`) : vérité = a par sommet, c et k de la loi de `fit29_lbm`
+plus une perturbation lisse connue (30 % de l'écart type, S²⁰⁰ et S³⁰) ; équilibre de la vérité (`adjoint_week --stress`,
+|F| 4,1e-3 → 9,5e-6) ; cible lissée à la rugosité de l'atlas (arête 20,7 µm ; le modèle donne 18,1 µm sans lissage, donc
+k = 0) ; inversion depuis la croissance mesurée (état de départ `ckpt_w29_from_lbm29`), deux fois : `inv_law` (a + loi
+c, k, protocole habituel) et `inv_free` (a, c, k libres par sommet) ; erreur de récupération par bande de modes de
+Laplace-Beltrami (900 modes, jusqu'à 6,1 mm).
+
+**Résultat : l'inversion ne descend pas, dans les deux cas, dès la première itération.** Perte de départ 1,022e1
+(RMS absolu 1,08 mm) ; pas de recherche linéaire 1 à 1/32 refusés (perte 1,0489e1 à pas 1, puis non-décroissance) alors
+que la décroissance attendue est de 2,3e-2 (`inv_law`) et 2,6e-1 (`inv_free`) ; aucun pas accepté : la sortie est le
+point de départ, les coefficients de loi sont nuls, et **l'erreur de récupération vaut 1,00 dans toutes les bandes et pour
+tous les champs (corrélation 0, rapport 0)**. Ce n'est donc pas une mesure d'identifiabilité : la direction de descente
+n'en est pas une, ce que la perte seule ne permet pas d'attribuer. Candidats, non départagés ici : l'adjoint des champs
+par sommet trop faible de 5 à 36 % (V2, enquête V3), le non-déterminisme du contact (P03), la raideur de la perte à
+niveau lissé k = 10.
+**Non fait** : tâche 2 (sensibilités et Sobol : l'exemple `adjoint_week` n'a pas de sortie de sensibilité aux scalaires
+μ_w/μ_g, K, H, β ; à écrire), tâche 3 (attend V3).
+
+### Pourquoi l'inversion synthétique ne descendait pas, et sensibilités aux scalaires (E46, 12 novembre)
+
+Départ synthétique de SG 29 (cible de `out/E11/syn1/prep`, croissance mesurée comme point de départ, hémisphère gauche, maillage 610 k, GPU f32) ;
+`adjoint_week --check` avec `CHECK_HS` (V4 : pas, différence finie centrée de la perte contre l'adjoint, direction −g normalisée à 0,01 h de variation
+maximale) ; `out/E46/*.log` sur la PGX.
+
+**Cause de la non-descente : l'état de départ n'est pas un équilibre (V4), ni l'adjoint, ni le contact, ni la raideur de la perte.** Sans correction,
+l'itération de Newton cale au départ (|F| = 5,4e-5, tolérance 1e-5, aucun nœud sur le plan médian au lieu de 19 à l'équilibre) et la perte de départ vaut
+10,2205 alors que celle de l'équilibre convergé vaut 10,3821 : la perte **le long de −g est au-dessus de celle du départ de 0,28 pour h = 0,05, 0,25 pour
+h = 0,156, 0,22 pour h = 0,31, 0,14 pour h = 0,6** (E11 : +0,27 au premier pas), alors que la pente de l'adjoint annonce une baisse. Aucun pas de la recherche
+linéaire ne peut être accepté. Avec `--newton-kick 5` (V4), le départ est convergé (19 nœuds sur le plan, |F| = 9,9e-6) et la perte baisse le long de −g :
+
+| h (pas de la recherche linéaire à h = 5, 2,5, 1,25, 0,62, 0,31, 0,16) | 0,156 | 0,3125 | 0,625 | 1,25 | 2,5 | 5 |
+|---|---|---|---|---|---|---|
+| champs libres (a, c, k), variation de la perte | −0,030 | −0,066 | −0,145 | −0,302 | −0,618 | −1,238 |
+| variation annoncée par l'adjoint (pente × h) | −0,036 | −0,073 | −0,146 | −0,292 | −0,583 | −1,166 |
+| rapport différence finie centrée / adjoint | 1,000 | 1,084 | 1,086 | 1,086 | 1,108 | 1,123 |
+| loi (a + c, k) , variation de la perte | +0,003 | −0,000 | −0,007 | −0,022 | −0,051 | −0,115 |
+| rapport différence finie centrée / adjoint | 1,011 | 1,004 | 1,002 | 1,004 | 1,122 | 1,122 |
+
+Contrôles (champs libres, mêmes pas) : plan médian et contact coupés (`cfg_nc_nomid`) : base 10,3859, rapport 1,000 / 1,001 / 1,002 à h = 0,05 / 0,156 / 0,31, 1,086 à 0,62 ;
+contact coupé, plan médian gardé : base 10,3825, 1,001 / 1,000 / 1,083 : **le contact et le plan médian n'y changent rien une fois l'état convergé**. L'adjoint
+(champs libres) est à 0,1 % de la différence finie jusqu'à h = 0,156 ; pour la loi il est à 1 % (pas jusqu'à 1,25, h = 0,05 : bruit, voir ci-dessous).
+**Bruit de convergence** : le Newton s'arrête à |F| ≈ 1e-5 ; la perte au point de départ est celle d'un état à ce résidu, et les perturbations en voient un
+autre : saut de +0,0067 (0,07 %) entre le départ et ±h pour la loi, dont la pente est petite (−2,3e-2 par unité de h) : la recherche linéaire de la loi, aux
+petits pas, peut encore refuser un pas dont la baisse annoncée est de l'ordre de ce bruit (0,004 au pas 1/32). Non testé : `--force-tol` plus petit.
+
+**Sensibilités locales aux scalaires** (`adjoint_week --sensitivity`, tâche 2) : dL/d ln p au départ (perte 10,3821), par l'adjoint (λ · ∂F/∂p, ∂F/∂p par
+différence centrée de la force à x fixé, linéaire en μ et en K donc sans erreur de pas) contre la différence finie de la perte à l'équilibre recalculé :
+
+| scalaire | dL/d ln p (adjoint) | différence finie (pas relatif 2 % ; 5 %) | rapport |
+|---|---|---|---|
+| μ_w/μ_g (1,167) | +1,601 | +1,592 ; +1,593 | 0,994 ; 0,995 |
+| K (5) | −1,223 | −1,218 ; −1,227 | 0,997 ; 1,003 |
+| H, échelle de l'épaississement (c uniforme : H → H exp δ) | −3,042 | −2,994 (δ = 5e-4) ; −3,050 (1e-3) ; −1,755 (3e-3) | 0,984 ; 1,003 ; 0,577 |
+
+(contact coupé : mêmes valeurs à 0,1 %). La perte baisse quand H augmente ou K augmente, et monte avec μ_w/μ_g ; en variation relative, **H pèse environ 2 fois
+plus que μ_w/μ_g et 2,5 fois plus que K**. La réponse à H n'est linéaire que sur δ < 2e-3 (le rapport tombe à 0,58 à δ = 3e-3, 0,79 à 0,01 et 0,72 à 0,03 dans un premier essai : coude de la
+perte) : les sensibilités locales à H ne s'extrapolent pas. Sous `--newton-kick 5` (nécessaire : sans lui l'état calé fausse l'adjoint, V4).
+β (poids de la régularisation des arêtes) n'agit sur la perte que par l'écart des champs à leur départ : sa sensibilité est exactement zéro à ce départ
+(champs nuls) ; elle se calcule au point ajusté (dL/dβ = ½ Σ arêtes (Δ(θ − θ0))²), qui n'existe pas encore ici (l'inversion de E11 ne descendait pas).
+
+**Sobol sur trois scalaires** (`tools/sobol_scalars.py`, `adjoint_week --eval-points`, `out/E46/sobol/`) : plan de Saltelli N = 128 (640 équilibres, `--newton-kick 5`,
+équilibre recalculé à chaque point depuis celui du départ), facteurs μ_w/μ_g dans 1,167 ± 30 %, K dans 5 ± 30 %, H par δ de c dans ±0,15 (H entre exp(−0,15) et
+exp(0,15)) ; **sur l'hémisphère de SG 29, pas sur `data/slab_cs`** (absent de cette machine, sa région n'est pas reconstructible) ; β exclu (sensibilité nulle au
+départ, voir plus haut). 606 équilibres sur 640 ont convergé (résidu < 1e-3) ; les 34 qui n'ont pas convergé sont à grand δ de c (75 % de convergence pour δ > 0,09,
+100 % sous 0,03) et à grand K (88 % au-dessus de 5,5) : le plan perd 25 lignes sur 128 et l'estimation s'appuie sur 103 lignes (les points écartés sont des
+épaississements forts : le résultat vaut pour la zone où l'équilibre se calcule).
+Perte moyenne 11,27, écart type 0,37 (de 9,18 à 12,18).
+
+| facteur | S1 (Saltelli, IC 95 % bootstrap) | ST (Jansen) | part de variance, régression linéaire (606 points) |
+|---|---|---|---|
+| μ_w/μ_g | 0,45 [0,19 ; 0,75] | 0,57 [0,45 ; 0,75] | 61 % (pente +0,47 par demi-largeur) |
+| K | 0,25 [0,04 ; 0,51] | 0,41 [0,32 ; 0,50] | 35 % (−0,36) |
+| H (δ de c) | −0,04 [−0,14 ; 0,06] | 0,11 [0,03 ; 0,21] | 0 % (−0,03) |
+
+Une régression linéaire à trois facteurs explique 93 % de la variance de la perte (95 % avec les termes quadratiques) : sur ces amplitudes **la perte à l'équilibre
+est presque additive en μ_w/μ_g et K, et ne dépend pas de H** (perte moyenne par tranche de δ : 11,24 ; 11,25 ; 11,29 ; 11,22 ; 11,32, soit ±0,05 sur un écart type
+de 0,37). Cela ne contredit pas la sensibilité locale à H (−3,04 par unité de ln H, la plus forte des trois) : celle-ci n'est linéaire que sur δ < 2e-3 (coude
+de la perte, rapports 0,58 à 3e-3 puis 0,72 à 0,03), et sur ±0,15 l'effet moyen disparaît. Lecture pour P04 : sur la perte seule, μ_w/μ_g et K se partagent la
+variance (et sont donc identifiables à partir d'elle, avec K moins bien) et l'échelle de H est invisible. Réserves : la somme des S1 (0,66) est sous la part linéaire (0,96) : écart non expliqué (les 103 lignes retenues ne sont pas un tirage uniforme, les
+épaississements forts en sont absents, et l'intervalle de chaque S1 est large) ; l'indice total de H (0,11) mêle interactions et bruit de
+convergence (|F| ≈ 1e-5, voir plus haut : 0,007 sur la perte, soit 3e-4 de la variance, trop petit pour l'expliquer seul : non départagé) ; le critère
+sondé est la perte à un seul niveau lissé (k = 10), pas l'erreur par bande des plis.
+**Correctif de l'outil** : le premier calcul de S1 n'était pas centré (la moyenne de la perte, 11,3, est trente fois son écart type : S1 sortait à +1,04 et +1,06,
+intervalles de ±5) ; centré, avec un test de décalage (`test_decalage`, Ishigami + 100).
+
+
+### Vérité synthétique de SG 29, refaite avec `--newton-kick 5` (E11, 15 novembre)
+
+Même vérité, même cible et même départ que ci-dessus (`out/E11/syn1`), avec l'état de départ convergé (V4 : `--newton-kick 5`, fusionné dans la branche à `5be9133`) ;
+sorties dans `out/E11/syn2/` (PGX). **Contrôle du gradient au départ** (`CHECK_HS=0,05 ; 0,25`, champs libres) : différence finie centrée −0,2335 contre adjoint −0,2333, rapport
+**1,0009 (h = 0,05) et 1,0016 (h = 0,25)**. **L'inversion descend, dans les deux cas.**
+
+| | perte de forme | RMS absolu (k = 0) | itérations |
+|---|---|---|---|
+| départ | 10,38 | 1,176 mm | — |
+| `inv_law` (a + loi c, k) | 3,51 (arrêt à 60 itérations, la perte baissait encore de 0,11 par itération) | 0,653 mm | 60 |
+| `inv_free` (a, c, k libres par sommet) | 0,23 (13 pas refusés par la recherche linéaire avant l'arrêt) | 0,154 mm | 48 |
+
+Aucun élément retourné à l'équilibre ajusté. Erreur de récupération par bande de modes de Laplace-Beltrami (corrélation avec la vérité ; rapport = norme récupérée / norme vraie ;
+erreur relative), 900 modes jusqu'à 6,1 mm (`tools/synthetic_truth.py analyse`) :
+
+| champ | bande | `inv_law` corr / rapport / erreur | `inv_free` corr / rapport / erreur |
+|---|---|---|---|
+| a | lobes > 40 mm | 0,06 / 1,84 / 2,04 | −0,21 / 2,54 / 2,92 |
+| a | primaires 15–40 mm | 0,43 / 0,80 / 0,97 | 0,00 / 1,49 / 1,80 |
+| a | secondaires 6–15 mm | 0,67 / 0,61 / 0,75 | 0,56 / 1,19 / 1,04 |
+| c | lobes > 40 mm | 0,98 / 0,20 / 0,81 | 0,95 / 0,19 / 0,82 |
+| c | primaires | 0,95 / 0,20 / 0,81 | 0,91 / 0,25 / 0,78 |
+| c | secondaires | 0,96 / 0,25 / 0,77 | 0,90 / 0,41 / 0,65 |
+| k | lobes > 40 mm | 0,90 / 0,61 / 0,53 | 0,96 / 0,73 / 0,36 |
+| k | primaires | 0,94 / 0,48 / 0,57 | 0,91 / 0,60 / 0,52 |
+| k | secondaires | 0,93 / 0,45 / 0,60 | 0,82 / 0,83 / 0,57 |
+| c + k | lobes / primaires / secondaires | 0,80 / 0,94 / 0,98 ; rapport 0,30 | 0,92 / 0,95 / 0,92 ; rapport 0,40–0,51 |
+
+Lecture. (1) **Le motif de c et de k est retrouvé à toutes les échelles (corrélation 0,8 à 0,98) mais pas leur amplitude** : c n'est récupéré qu'à 19–41 % de la norme vraie
+(erreur relative 0,65–0,82), k à 45–83 %. La surface s'ajuste pourtant à 0,15 mm (`inv_free`) : une partie de l'écart se recopie dans un autre champ. (2) **a n'est pas
+identifié** : corrélation de −0,21 à 0,67, et inférieure à 0,1 aux grandes échelles (lobes, plis primaires) ; l'erreur relative dépasse 0,75 partout, avec un rapport
+supérieur à 1 pour les champs libres (a absorbe ce que c et k ne rendent pas : compensation entre champs, déjà vue sur les régions, conditionnement 22–29). (3) Les
+champs libres ajustent mieux la surface que la loi (perte 0,23 contre 3,5, mais avec 3 × 32 492 degrés de liberté contre 46 coefficients, et une loi arrêtée par le nombre d'itérations) sans mieux
+récupérer c ni k aux grandes échelles : l'ajustement de la surface n'implique pas la récupération des champs. (4) Limites : un seul tirage de la perturbation (30 % de l'écart
+type) ; `inv_law` non convergée ; départ à la croissance mesurée (pas à zéro) ; β = 1e-4 et bande ±50 inchangés (la réduction d'amplitude de c peut venir en partie de β : non testé). **Non fait : tâche 3
+(Laplace)** : elle exige des produits hessien-vecteur de la perte par rapport à θ (aucune sortie de ce genre dans `adjoint_week` : le `--lanczos` existant porte sur la raideur K, pas sur la hessienne de l'inversion) ;
+voir la question de l'étape.
+
+### Essai β = 1e-5 sur `inv_free` (E11, 18 novembre)
+
+Décision du 17 novembre : refaire `inv_free` de la section précédente, à l'identique (même vérité, cible, départ, `--newton-kick 5`), avec β = 1e-5 au lieu de 1e-4, pour voir si l'amplitude
+de c remonte. Sorties dans `out/E11/syn3/` (PGX), calcul de 1 h 18 après compilation.
+
+| | β = 1e-4 (`syn2`) | β = 1e-5 (`syn3`) |
+|---|---|---|
+| perte de forme finale | 0,23 | 0,45 |
+| RMS absolu (k = 0) | 0,154 mm | 0,191 mm |
+| itérations | 48 | 33 (« no decrease », 6 pas refusés) |
+
+Récupération (rapport des normes récupérée / vraie ; corrélation) :
+
+| champ | bande | `syn2` rapport / corr | `syn3` rapport / corr |
+|---|---|---|---|
+| c | lobes > 40 mm | 0,19 / 0,95 | 0,15 / 0,94 |
+| c | primaires 15–40 mm | 0,25 / 0,91 | 0,21 / 0,90 |
+| c | secondaires 6–15 mm | 0,41 / 0,90 | 0,36 / 0,89 |
+| k | lobes | 0,73 / 0,96 | 0,59 / 0,97 |
+| k | primaires | 0,60 / 0,91 | 0,52 / 0,88 |
+| k | secondaires | 0,78 / 0,82 | 0,78 / 0,82 |
+
+Lecture. **Diminuer β ne fait pas remonter l'amplitude de c** : elle baisse (rapport de 0,19–0,41 à 0,15–0,36), la corrélation reste à 0,89–0,94, et l'inversion s'arrête plus tôt
+avec une perte deux fois plus grande (la recherche linéaire échoue à l'itération 34 : pas accepté de 1 à 1/32 tous refusés, alors que la décroissance attendue est de 7,7e-2). La
+réduction d'amplitude de c n'est donc pas due à β, du moins dans cet intervalle ; elle vient de l'identifiabilité (la surface s'ajuste en recopiant l'écart dans d'autres champs, voir
+a). **Reproductibilité non mesurée** (un seul passage par réglage, pas de répétition de `syn2` ; le non-déterminisme du contact, P03, pourrait faire varier les chiffres) : l'écart de perte
+(×2) et le sens de l'écart d'amplitude vont dans le même sens que « β plus petit n'aide pas », mais les écarts de rapport (0,03 à 0,14) ne sont pas à interpréter comme un effet mesuré. **Point de
+départ retenu pour E56 (Laplace) : `syn2`** (meilleure perte, 0,23 contre 0,45).
+
+### Laplace : produits hessien-vecteur par différences de gradients adjoints, test de symétrie (E56, 18 novembre)
+
+Outil : `adjoint_week --hessvec test|blocks|within|lanczos` (gyroxide@0d012a4). H_m v = [g(θ + s v) − g(θ − s v)] / 2s − β L v, avec g le gradient adjoint (perte de données + régularisation), βL la
+hessienne exacte de la régularisation (Laplacien du graphe, par bloc), s = ε / max|v| (ε = plus grand changement d'un paramètre). Deux équilibres et deux adjoints par produit :
+**70 s** sur la PGX au repos (230 à 950 s quand trois calculs se partagent la machine). Point : `syn2` de E11 (β = 1e-4, perte 0,23 contre 0,45 pour `syn3`), champs libres (a, c, k), même
+normalisation des niveaux que l'inversion (`--level-norm`, perte de départ 6,0987e-4 et 6,3563e-4 ; sans elle, `--theta-init` renormalise au point ajusté et change la fonction). Vecteurs : bruit
+blanc lissé par S²⁰, normé à max = 1 par bloc, graine fixe.
+
+**Reproductibilité du point de base** : quatre rechargements du même θ donnent une perte de 0,2103, 0,2099, 0,2100 et 0,2222 (tolérances serrées) contre 0,2304 à la fin de `inv_free` :
+l'équilibre n'est pas reproduit à mieux que 3 à 8 % près sur la perte, d'un lancement à l'autre (|F| de 1e-5 à 3e-5).
+
+**Test de symétrie, vecteurs aléatoires pleins (critère : 5 %)** — `|wᵀHu − uᵀHw| / max` :
+
+| réglage | paire 0 | paire 1 | paire 2 |
+|---|---|---|---|
+| ε = 1e-3 (tolérances de l'inversion) | 0,23 | **1,95** (−5,05 contre +5,32) | 0,42 |
+| ε = 4e-3 | 0,27 (8,39 contre 11,51) | 0,27 (−4,11 contre −3,00) | — |
+| ε = 4e-3, CG 3000 à 1e-6, Newton 1e-7 / 1e-6 | 0,16 (9,20 contre 11,00) | — | — |
+
+**Indépendance en ε** (|H u(ε₁) − H u(ε₂)| / |H u(ε₁)| ; écart du quotient de Rayleigh uᵀHu) : 1e-3 contre 4e-3 : 0,17 (Rayleigh 4,3 %) ; 4e-3 contre 1,6e-2 : **3,9** (Rayleigh 48 %), et 2,5
+(37 %) avec les tolérances serrées. Aucun ε ne tient les deux critères : à 1e-3 les termes croisés sont du bruit (signes opposés), à 4e-3 ils ont le bon signe mais restent asymétriques de 16 à 27 %,
+à 1,6e-2 la réponse n'est plus linéaire (le tirage de contact change : 10 853 contre 10 830 paires de contact en θ ± s à ε = 4e-3, 48 nœuds de plan médian des deux côtés).
+Serrer les tolérances de l'équilibre et de l'adjoint ramène l'asymétrie de 27 à 16 %, pas à 5 %.
+
+**Où est l'asymétrie** (ε = 4e-3, tolérances de l'inversion ; vecteurs portés par un seul bloc) :
+
+| couple | uᵢᵀ H uⱼ contre uⱼᵀ H uᵢ | écart |
+|---|---|---|
+| (c, c) | −1,296 contre −1,331 | **2,6 %** |
+| (k, k) | 2,122 contre 2,188 | **3,0 %** |
+| (c, k) | −0,530 contre −0,506 | **4,6 %** |
+| (a, k) | 1,759 contre 1,734 | **1,4 %** |
+| (a, a) | 1,461 contre 1,745 | 16 % |
+| (a, c) | −0,490 contre −0,166 | **66 %** |
+
+Les blocs c et k, seuls ou couplés, tiennent la symétrie à 5 % ; **l'asymétrie vient du bloc a** (hessienne a–a à 16 %, couplage a–c à 66 %, mais a–k à 1,4 %). Les termes diagonaux valent 27 à 53
+(uᵀHu), les termes croisés 0,2 à 2 : l'asymétrie de a–c (0,3) est de l'ordre de 1 % de la diagonale. La cause n'est pas établie ; pistes : le gradient adjoint de a (`vjp_growth` à travers la croissance
+du manteau et l'épaisseur multiplicative `--thick-mult`), les changements de paires de contact entre θ + s v et θ − s v, ou le bruit de l'équilibre (3 à 8 %).
+
+Conclusion de la tâche 3 à ce stade : **le test de symétrie à 5 % n'est pas tenu** pour la hessienne complète (a, c, k) ; Lanczos n'a pas été lancé (consigne : arrêt à ce point). `tools/laplace_posterior.py`
+(écart type a posteriori par bande, formule de Woodbury avec le Laplacien β pour a priori, étalonnage du bruit sur le résidu) est écrit mais **non validé** (un essai sur des données factices n'a pas fini en 30 min : factorisation
+et résolutions creuses lentes sous charge ; non relancé).
+
+#### Hessienne conditionnelle (c, k), a figé : test de symétrie (E56, 18 novembre)
+
+`--hv-blocks 1,2` (hessienne P H P, a figé) ; point `syn2`, ε = 4e-3, trois paires de vecteurs aléatoires dans l'espace (c, k)
+(`out/E56/ck_test/`, 106 à 240 s par produit sur la machine chargée). Le critère de l'étape est la différence relative des deux
+produits scalaires ; il est **non tenu**, et **l'indépendance en ε** ne l'est pas non plus :
+
+| paire | wᵀH u | uᵀH w | différence relative | différence absolue / (‖w‖ ‖H u‖) |
+|---|---|---|---|---|
+| 0 | 5,95 | 6,95 | 14,4 % | 0,10 % |
+| 1 | −0,092 | −0,252 | 63 % | 0,05 % |
+| 2 | −3,65 | −3,87 | 5,9 % | 0,02 % |
+
+Indépendance en ε (paire 0, ε = 4e-3 contre 8e-3) : écart de H u 9,3 % (cible 5 %), quotient de Rayleigh uᵀH u 1,4 %. Le critère
+« différence relative des produits scalaires » est mal conditionné pour des vecteurs aléatoires : ‖H u‖ vaut 5 à 16 pour
+‖u‖ ≈ 65, mais wᵀH u est presque nul (annulations), si bien que 0,16 à 1,0 d'asymétrie absolue paraît énorme alors qu'elle vaut
+0,02 à 0,26 % de ‖w‖ ‖H u‖. Ce n'est pas démontré suffisant : l'erreur de H u elle-même (9,3 % entre deux ε) est du même ordre que
+les directions à faible valeur propre, que Lanczos et l'incertitude lisent justement. Lanczos n'a pas été lancé (consigne).
+
+#### Test de symétrie normalisé (c, k), a figé : non tenu (E56, 19 novembre)
+
+**Critère changé après coup, par décision de François (18 novembre, 23 h 01 UTC)** : la symétrie ne se juge plus sur les produits
+scalaires wᵀH u et uᵀH w de vecteurs aléatoires (mal conditionnés : presque nuls, voir l'essai précédent, 14,4 % / 63 % / 5,9 %),
+mais sur w = H u : ‖H u‖² = wᵀH u contre uᵀH(H u), à 5 %, et sur l'indépendance en ε de H u (ε = 4e-3 contre 8e-3), à 5 %.
+`adjoint_week --hessvec ntest` (gyroxide@13ea669) ; point `syn2`, blocs c et k libres, a figé, trois vecteurs aléatoires u ;
+sorties `out/E56/ck_ntest/` (`hv_ntest.json`, `hv_ntest.log`), 115 à 341 s par produit sur la machine chargée.
+
+| paire | ‖H u‖² | uᵀH(H u) | écart relatif | pas s du produit H w |
+|---|---|---|---|---|
+| 0 | 212,3 | 808,9 | **73,8 %** | 1,03e-3 |
+| 1 | 33,05 | 30,75 | **7,0 %** | 4,65e-3 |
+| 2 | 27,77 | 27,33 | 1,6 % | 3,45e-3 |
+
+Indépendance en ε (paire 0 seulement, ε = 4e-3 contre 8e-3) : écart de H u **7,6 %** (cible 5 %). Les deux autres paires n'ont pas
+eu la mesure en ε 8e-3 (le script s'arrête au premier test pour la paire 0 seulement).
+
+**Verdict : non tenu.** Seule la paire 2 passe. La paire 0 est très loin (74 %), la paire 1 à 7 %, et l'indépendance en ε à 7,6 %.
+Le pas relatif s du second produit (plus petit quand ‖H u‖ est grand ; règle exacte du code non relue ici) est le plus petit pour la paire 0 (1,03e-3),
+ce qui amplifie le bruit de l'équilibre (|F| ≈ 1e-5, 45 à 52 nœuds sur le plan médian, 10 800 à 10 900 paires de contact qui
+changent d'un équilibre à l'autre) ; mais les paires 1 et 2 (s de 3,5e-3 à 4,7e-3) ne se classent pas selon s (7,0 % pour s = 4,65e-3, 1,6 % pour
+s = 3,45e-3) : le seul chiffre ne permet pas de conclure à une règle sur s. Pas de Lanczos (décision de François : « s'il n'est pas tenu :
+decision de nouveau, sans Lanczos »). `tools/laplace_posterior.py` reste validé seulement sur le cas connu 8 × 8 ; l'écart type par sommet, le rapport
+écart type / variation par échelle et la comparaison c contre k ne sont pas faits.
+
+**Ce que ce résultat ne dit pas** : a reste non identifié (E11) et la hessienne conditionnelle (a figé) sous-estime l'incertitude réelle
+de c et k, quelle que soit la qualité de H ; ni que Lanczos serait inutilisable (le quotient de Rayleigh uᵀH u s'est montré stable à
+1,4 % entre ε = 4e-3 et 8e-3 : les grandes valeurs propres, qui portent la mise à jour de rang faible de la formule de Woodbury, sont
+mieux connues que le bruit de H u ne le laisse craindre ; les petites, qui fixent l'incertitude des directions mal contraintes, sont celles que le
+bruit abîme).
+
+#### Lanczos tel quel, valeurs de Ritz : non stables, P04 close sans Laplace (E56, 3 et 4 décembre)
+
+**Décision de François (19 novembre)** : Lanczos tel quel, lu avec réserve ; contrôle : stabilité des valeurs de Ritz entre 40 et
+80 pas et entre deux ε ; si elles tiennent, écart type par sommet de c et k ; sinon P04 close sans Laplace, sans nouvelle
+question. Calcul (PGX, `~/scratch/v3/e56lz.sh`, 3 décembre 14 h 21 → 22 h 14 UTC, environ 4 min 20 s par produit, GPU partagé
+avec medoxide) : Lanczos à réorthogonalisation complète sur (c, k), a figé, point `syn2`, ε = 4e-3, 80 pas
+(`out/E56/ck_lanczos/`) ; puis 40 pas à ε = 8e-3, même vecteur de départ (`out/E56/ck_lanczos_e8/`). Valeurs de Ritz : valeurs
+propres de la tridiagonale (`lanczos_{alpha,beta}.npy`) tronquée à 40 ou 80 pas.
+
+| rang | ε = 4e-3, 80 pas | ε = 4e-3, 40 pas | ε = 8e-3, 40 pas | 40 contre 80 pas | 4e-3 contre 8e-3 |
+|---|---|---|---|---|---|
+| 1 | 92,81 | 92,81 | 28,35 | 0,0 % | **69,5 %** |
+| 2 | 4,183 | 4,183 | 4,423 | 0,0 % | 5,7 % |
+| 3 | 2,547 | 2,547 | 3,760 | 0,0 % | **47,6 %** |
+| 4 | 2,260 | 2,260 | 2,365 | 0,0 % | 4,6 % |
+| 5 | 1,873 | 1,873 | 1,936 | 0,0 % | 3,3 % |
+| 6 à 15 | 1,77 à 0,76 | idem (rang 15 : 3,6 %) | 1,79 à 0,77 | ≤ 3,6 % | 0,5 à 10,2 % |
+| plus petite | **−6,82** | −6,82 | −1,45 | | |
+
+- **Entre 40 et 80 pas** : les quinze plus grandes valeurs de Ritz ont convergé (écart nul jusqu'au rang 14, 3,6 % au rang 15) ;
+  Lanczos lui-même n'est pas en cause.
+- **Entre ε = 4e-3 et 8e-3 : non stables.** La plus grande valeur change d'un facteur 3,3 (92,8 → 28,4) et la troisième de 48 % ;
+  les rangs 4 à 15 restent entre 0,5 et 10 %.
+- **La hessienne n'est pas positive** : 8 valeurs de Ritz négatives sur 80 à ε = 4e-3, jusqu'à −6,82 (7,4 % de la plus grande),
+  4 sur 40 à ε = 8e-3 (−1,45). Au minimum de la perte, la hessienne conditionnelle devrait être positive : ces directions sont
+  le bruit du produit hessien-vecteur (équilibres à |F| ≈ 1e-5, paires de contact et nœuds du plan médian qui changent d'un
+  équilibre à l'autre), le même que celui des tests de symétrie.
+
+**Verdict, règle du 19 novembre appliquée : les valeurs de Ritz ne tiennent pas, P04 est close sans Laplace.**
+L'approximation de Laplace (écart type par sommet de c et k, rapport écart type / variation par échelle) **n'est pas obtenue, à
+cause du bruit de l'équilibre** : la hessienne par différences de gradients adjoints n'est ni symétrique à 5 % (tests du
+18 et du 19 novembre) ni indépendante de ε, et elle a des valeurs propres négatives. L'identifiabilité de P04 s'appuie donc sur les
+sensibilités (E46), les indices de Sobol et la récupération synthétique (E11, β = 1e-5) ; **a reste non identifié** (E11).
+`tools/laplace_posterior.py` reste validé sur le cas connu 8 × 8 et n'a pas servi. Piste si P07 en a besoin : réduire le bruit des
+équilibres (tolérance de Newton plus serrée, ensemble de contact gelé entre les deux équilibres d'un produit) avant tout autre
+Lanczos, ou un Kalman d'ensemble, sans dérivée.
