@@ -5,6 +5,7 @@
 //! normalisation, surface extraction, node -> tetrahedron incidence in ELL
 //! format, and the nearest-surface-node query that sets up cortical growth.
 
+pub mod clean;
 pub mod distance;
 pub mod generate;
 pub mod inside;
