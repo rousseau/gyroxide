@@ -724,8 +724,11 @@ s'arrêtait sur « non-finite state at step 500 » dès c = 0,5 (a = c × arête
 
 Pour chaque séance du banc E13 (20 hémisphères gauches de sujets, 21,0 à 38,0 SG ; surfaces piale et blanche de surfoxide) :
 maillage TetGen `-pq1.5/10YQ` (TetGen 1.6.0 de la RTX : nombres de tétraèdres un peu différents de ceux d'E13), `gyroxide clean`,
-puis `gyroxide run --uniform-growth --no-midplane` 20 000 pas à c = 0,5 (a = c × arête de surface moyenne), RTX 2080 Ti
-partagée avec un autre calcul, une séance à la fois (17 h 15 → 18 h 38 UTC).
+puis `gyroxide run --uniform-growth --no-midplane` 20 000 pas à c = 0,5 (a = c × arête de surface moyenne), RTX 2080 Ti, une
+séance à la fois. Premier passage (17 h 15 → 18 h 38 UTC) : 13 séances ; `gyroxide clean` retirait alors tous les tétraèdres
+plats d'un coup ou aucun, et refusait 7 séances (la surface se serait ouverte). Depuis, il les retire **un à un**, chacun
+seulement si la surface reste fermée, et compte ceux qu'il garde (décision de François du 7 décembre) ; les 7 séances ont été
+refaites ainsi (19 h 48 → 20 h 33 UTC).
 
 | SG | tétraèdres | retirés | a | pas | t final | NaN | éléments retournés (max) | durée (s) |
 |---|---|---|---|---|---|---|---|---|
@@ -735,24 +738,24 @@ partagée avec un autre calcul, une séance à la fois (17 h 15 → 18 h 38 UTC)
 | 23,57 | 173 300 | 0 | 0,0081 | 20 000 | 0,0906 | 0 | 0 | 258 |
 | 24,57 | 188 675 | 0 | 0,00785 | 20 000 | 0,0878 | 0 | 0 | 257 |
 | 25,57 | 246 077 | 0 | 0,0072 | 20 000 | 0,0805 | 0 | 0 | 262 |
-| 26,43 | — | refusé (1 plats, surface ouverte) | — | non lancé | — | — | — | — |
+| 26,43 | 258 444 | 0 (+1 gardé) | 0,0072 | 20 000 | 0,0805 | 0 | 0 | 266 |
 | 27,14 | 283 117 | 0 | 0,0068 | 20 000 | 0,0760 | 0 | 0 | 268 |
 | 28,00 | 322 250 | 1 | 0,00675 | 20 000 | 0,0755 | 0 | 0 | 279 |
 | 29,00 | 371 277 | 0 | 0,0067 | 20 000 | 0,0749 | 0 | 0 | 285 |
-| 30,00 | — | refusé (3 plats, surface ouverte) | — | non lancé | — | — | — | — |
-| 30,86 | — | refusé (3 plats, surface ouverte) | — | non lancé | — | — | — | — |
+| 30,00 | 407 648 | 1 (+2 gardés) | 0,0068 | 20 000 | 0,0760 | 0 | 0 | 300 |
+| 30,86 | 446 994 | 1 (+2 gardés) | 0,0064 | 20 000 | 0,0716 | 0 | 0 | 293 |
 | 31,71 | 538 480 | 1 | 0,00645 | 20 000 | 0,0721 | 0 | 0 | 322 |
 | 32,57 | 669 580 | 5 | 0,006 | 20 000 | 0,0671 | 0 | 0 | 400 |
-| 33,57 | — | refusé (6 plats, surface ouverte) | — | non lancé | — | — | — | — |
-| 34,57 | — | refusé (8 plats, surface ouverte) | — | non lancé | — | — | — | — |
-| 35,43 | — | refusé (6 plats, surface ouverte) | — | non lancé | — | — | — | — |
+| 33,57 | 727 154 | 5 (+1 gardé) | 0,00605 | 20 000 | 0,0676 | 0 | 0 | 463 |
+| 34,57 | 867 064 | 6 (+2 gardés) | 0,0056 | 20 000 | 0,0626 | 0 | 0 | 543 |
+| 35,43 | 855 484 | 5 (+1 gardé) | 0,0059 | 20 000 | 0,0660 | 0 | 0 | 538 |
 | 36,14 | 805 271 | 5 | 0,0059 | 20 000 | 0,0660 | 0 | 0 | 532 |
-| 37,14 | — | refusé (6 plats, surface ouverte) | — | non lancé | — | — | — | — |
+| 37,14 | 908 995 | 5 (+1 gardé) | 0,00555 | NaN avant 1 000 | — | 1 | 0 | 32 |
 | 38,00 | 931 639 | 5 | 0,0059 | 20 000 | 0,0660 | 0 | 0 | 657 |
 
-- **Les 13 séances nettoyées tiennent toutes 20 000 pas sans NaN ni élément retourné**, de 21,0 à 38,0 SG (dont 28,0, 31,7,
-  32,6, 36,1 et 38,0 SG, qui avaient 1 à 5 tétraèdres plats à quatre sommets de surface, retirés) ; 4 à 11 min par séance.
-- **7 séances (26,4 à 37,1 SG) n'ont pas tourné** : `gyroxide clean` a refusé de les nettoyer, parce que retirer **tous** leurs
-  tétraèdres plats (1 à 8) aurait ouvert la surface (au moins un de ces tétraèdres a trois ou quatre faces sur le bord, ou deux
-  sont voisins). Le garde-fou a joué comme prévu, mais la règle « tout ou rien » est trop stricte : il faudrait retirer un à un
-  ceux qui peuvent l'être, en revérifiant la surface après chacun.
+- **19 séances sur 20 tiennent 20 000 pas sans NaN ni élément retourné**, de 21,0 à 38,0 SG, dont 6 qui gardent 1 ou 2
+  tétraèdres plats non retirables (26,4 ; 30,0 ; 30,9 ; 33,6 ; 34,6 ; 35,4 SG) ; 4 à 11 min par séance.
+- **37,1 SG diverge** (NaN avant le pas 1 000, premier contrôle ; aucun élément retourné au pas 0), avec 5 tétraèdres plats
+  retirés et 1 gardé. Probablement ce tétraèdre gardé, comme à 36,1 SG avant nettoyage (E78) : non vérifié.
+- Les tétraèdres gardés sont ceux dont le retrait ouvrirait la surface (trois ou quatre faces sur le bord, ou voisins d'un autre).
+  Les traiter demanderait une autre opération (par exemple basculer l'arête ou déplacer le sommet de surface), pas encore écrite.
