@@ -286,3 +286,30 @@ Pour rendre les briques importables sans effet de bord, sans changer aucune déf
 (nouveau : `Surf`, `rigid_to`, `metrics` de `model_gallery.py`, la boucle d'échelles de `deviation_mm.py`,
 `folding_index` de `paper_table.py`) ; `mota_law.model_T` extraite de `main()` ; import de `full_figure`
 (matplotlib) rendu paresseux dans `fold_standard.main()`.
+
+## Divergence à 36 SG (E78, 3 au 7 décembre 2026)
+
+**Constat (E13)** : sur l'hémisphère gauche d'une séance de sujet à 36,1 SG, `gyroxide run --uniform-growth --no-midplane`
+s'arrêtait sur « non-finite state at step 500 » dès c = 0,5 (a = c × arête de surface moyenne), avec les deux maillages
+(TetGen, 865 097 tétraèdres ; CORTET, 2,47 M), alors qu'à 21 et 30 SG les mêmes réglages tiennent 20 000 pas.
+
+**Diagnostic** (RTX 2080 Ti, wgpu f32 sauf mention ; essais courts, trace à chaque pas) :
+- La divergence commence bien avant le pas 500 (premier point de trace d'E13) : TetGen, premier élément retourné au pas 8,
+  NaN au pas 14 ; CORTET, NaN avant le pas 10. Aire, volume et étendue inchangés jusque-là : instabilité locale.
+- **TetGen : un tétraèdre plat à quatre sommets de surface.** Hauteur minimale 2,3e-5 mm (3,4e-2 mm à 21 SG, 1,9e-3 mm à
+  30 SG) ; ses quatre sommets sont sur la surface piale, dans un sillon étroit, ce que TetGen ne peut pas corriger avec `Y`
+  (6 tétraèdres de ce type sous 1 % de l'arête de surface médiane). Le déplacement part exactement de ses quatre nœuds (2e-6 au
+  pas 8, 6e-4 au pas 11, rien ailleurs).
+- Hypothèses écartées ou mesurées : contact (`--no-contact` : même trace, NaN au même pas) ; énergie élastique négative au pas
+  0 (−4,5e-8) = arrondi f32 (1,2e-17 en f64) ; pas de temps (la divergence recule : a = 0,0059 → pas 14, 0,00295 → pas 330,
+  0,002 → pas 950, 0,00118 tient, mais 20 000 pas ne couvrent alors que t = 0,013) ; précision (f64 sur le CPU : 200 pas
+  tenus à c = 0,5, mais 3,5 s par pas et l'élément plat se retourne encore par moments). Scinder l'arête intérieure de ces
+  tétraèdres (comme `tools/split_boundary_tets.py`) ne suffit pas : les enfants restent plats (NaN au pas 20).
+- **Correction (décision de François du 4 décembre)** : retirer ces tétraèdres (`gyroxide-mesh::clean::remove_boundary_slivers`,
+  appliqué par `gyroxide mesh` après TetGen, `--sliver-height`, et par `gyroxide clean` sur un maillage existant). La surface
+  ne bouge que de leur hauteur (même nombre de faces, toujours fermée). **Résultat : 20 000 pas à c = 0,5 sans NaN ni élément
+  retourné** (t = 0,066, 643 s, 32 ms par pas ; volume normalisé 0,849 → 1,011, aire 11,80 → 13,93), contre un NaN au pas 14
+  avant nettoyage.
+- **CORTET : une autre cause, le contact.** Pas de tétraèdre plat (hauteur minimale 2,8e-2 mm) ; dès le pas 1, 40 nœuds de
+  surface sautent de 0,18 (unités normalisées) et 47 éléments se retournent ; sans contact, 600 pas tenus à c = 0,5 ; raccourcir
+  ses arêtes de surface les plus courtes ne change rien. La paire de contact en cause n'est pas identifiée : étape E122.
