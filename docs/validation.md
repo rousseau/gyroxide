@@ -719,3 +719,40 @@ s'arrêtait sur « non-finite state at step 500 » dès c = 0,5 (a = c × arête
 - **CORTET : une autre cause, le contact.** Pas de tétraèdre plat (hauteur minimale 2,8e-2 mm) ; dès le pas 1, 40 nœuds de
   surface sautent de 0,18 (unités normalisées) et 47 éléments se retournent ; sans contact, 600 pas tenus à c = 0,5 ; raccourcir
   ses arêtes de surface les plus courtes ne change rien. La paire de contact en cause n'est pas identifiée : étape E122.
+
+### Banc des 20 séances avec maillage nettoyé (E123, 7 décembre 2026)
+
+Pour chaque séance du banc E13 (20 hémisphères gauches de sujets, 21,0 à 38,0 SG ; surfaces piale et blanche de surfoxide) :
+maillage TetGen `-pq1.5/10YQ` (TetGen 1.6.0 de la RTX : nombres de tétraèdres un peu différents de ceux d'E13), `gyroxide clean`,
+puis `gyroxide run --uniform-growth --no-midplane` 20 000 pas à c = 0,5 (a = c × arête de surface moyenne), RTX 2080 Ti
+partagée avec un autre calcul, une séance à la fois (17 h 15 → 18 h 38 UTC).
+
+| SG | tétraèdres | retirés | a | pas | t final | NaN | éléments retournés (max) | durée (s) |
+|---|---|---|---|---|---|---|---|---|
+| 21,00 | 116 678 | 0 | 0,00995 | 20 000 | 0,1112 | 0 | 0 | 347 |
+| 21,86 | 120 442 | 0 | 0,00965 | 20 000 | 0,1079 | 0 | 0 | 346 |
+| 22,86 | 163 018 | 0 | 0,0085 | 20 000 | 0,0950 | 0 | 0 | 340 |
+| 23,57 | 173 300 | 0 | 0,0081 | 20 000 | 0,0906 | 0 | 0 | 258 |
+| 24,57 | 188 675 | 0 | 0,00785 | 20 000 | 0,0878 | 0 | 0 | 257 |
+| 25,57 | 246 077 | 0 | 0,0072 | 20 000 | 0,0805 | 0 | 0 | 262 |
+| 26,43 | — | refusé (1 plats, surface ouverte) | — | non lancé | — | — | — | — |
+| 27,14 | 283 117 | 0 | 0,0068 | 20 000 | 0,0760 | 0 | 0 | 268 |
+| 28,00 | 322 250 | 1 | 0,00675 | 20 000 | 0,0755 | 0 | 0 | 279 |
+| 29,00 | 371 277 | 0 | 0,0067 | 20 000 | 0,0749 | 0 | 0 | 285 |
+| 30,00 | — | refusé (3 plats, surface ouverte) | — | non lancé | — | — | — | — |
+| 30,86 | — | refusé (3 plats, surface ouverte) | — | non lancé | — | — | — | — |
+| 31,71 | 538 480 | 1 | 0,00645 | 20 000 | 0,0721 | 0 | 0 | 322 |
+| 32,57 | 669 580 | 5 | 0,006 | 20 000 | 0,0671 | 0 | 0 | 400 |
+| 33,57 | — | refusé (6 plats, surface ouverte) | — | non lancé | — | — | — | — |
+| 34,57 | — | refusé (8 plats, surface ouverte) | — | non lancé | — | — | — | — |
+| 35,43 | — | refusé (6 plats, surface ouverte) | — | non lancé | — | — | — | — |
+| 36,14 | 805 271 | 5 | 0,0059 | 20 000 | 0,0660 | 0 | 0 | 532 |
+| 37,14 | — | refusé (6 plats, surface ouverte) | — | non lancé | — | — | — | — |
+| 38,00 | 931 639 | 5 | 0,0059 | 20 000 | 0,0660 | 0 | 0 | 657 |
+
+- **Les 13 séances nettoyées tiennent toutes 20 000 pas sans NaN ni élément retourné**, de 21,0 à 38,0 SG (dont 28,0, 31,7,
+  32,6, 36,1 et 38,0 SG, qui avaient 1 à 5 tétraèdres plats à quatre sommets de surface, retirés) ; 4 à 11 min par séance.
+- **7 séances (26,4 à 37,1 SG) n'ont pas tourné** : `gyroxide clean` a refusé de les nettoyer, parce que retirer **tous** leurs
+  tétraèdres plats (1 à 8) aurait ouvert la surface (au moins un de ces tétraèdres a trois ou quatre faces sur le bord, ou deux
+  sont voisins). Le garde-fou a joué comme prévu, mais la règle « tout ou rien » est trop stricte : il faudrait retirer un à un
+  ceux qui peuvent l'être, en revérifiant la surface après chacun.
