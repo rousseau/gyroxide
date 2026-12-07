@@ -7,6 +7,11 @@
 //!         [--multiscale "k1:n1,k2:n2,..."] [--min-growth a] [--carry]
 //!         [--alpha a --measured a_table.npy] [--fi-weight g]
 //!         [--absolute | --rigid] [--mm-per-unit u] [--tol-mm t] [--pull-target t.npy --pull-k k] [--shift s] [--diag] [--fd-k]
+//!         [--check-steps n]   (--check: number of finite-difference steps, 1 to 3, default 3)
+//!         [--cg-tol r]   (relative residual of the CG solves, default 1e-4)
+//!         [--newton-rel r]   (relative |F| tolerance of the equilibrium Newton, default 1e-3)
+//!         [--newton-kick N]  (full Newton steps taken when no step lowers |F|, on the kink of the midplane force; default 5, 0 = off; V4)
+//!         [--backend wgpu|ndarray]   (default wgpu, f32 ; ndarray: CPU in f64)
 //!
 //! Multi-resolution (coarse to fine) loss, --multiscale "200:4,50:4,10:4,0:4": n1 L-BFGS
 //! iterations on the shape loss of the smoothed surfaces S^k1 x vs S^k1 y (S: neighbour
@@ -66,7 +71,14 @@
 //! Gradient: K lambda = dL/dx (K = -dF/dx, CG with finite-difference products of the total
 //! force), then dL/ds = lambda . dF/ds by one reverse-mode pass of the regular elastic
 //! branch (Burn autodiff). Optimiser: L-BFGS with Armijo backtracking.
-use burn::tensor::{Device, DeviceKind, Tensor, TensorData};
+// Research tool, linted in CI since the gradient test (`--features autodiff`): style lints of the old code are allowed.
+#![allow(
+    clippy::needless_range_loop,
+    clippy::type_complexity,
+    clippy::neg_cmp_op_on_partial_ord,
+    clippy::chunks_exact_to_as_chunks
+)]
+use burn::tensor::{Device, DeviceKind, FloatDType, Tensor, TensorData};
 use gyroxide_mesh::{netgen, vtk};
 use gyroxide_model::{NodalTable, Params, Schedule};
 use gyroxide_sim::algebra::{to_f64, V3};
@@ -133,6 +145,8 @@ struct Problem {
     pre_inv: Vec<[[f64; 3]; 3]>,
     /// Orthonormal vectors projected out of the CG solves (deflated unstable modes).
     deflate: Vec<Vec<[f64; 3]>>,
+    /// Full Newton steps taken when none lowers |F| (kink of the midplane force; --newton-kick, default 5, 0 = off).
+    newton_kick: usize,
     /// Dirichlet nodes (sub-mesh cut): no loss gradient and no adjoint there.
     fixed: Vec<bool>,
     /// Geometric loss terms (face normals, Laplacian coordinates, face areas), if any.
@@ -161,8 +175,11 @@ struct Problem {
     fd_k: bool,
     /// Levenberg-Marquardt fallback of the equilibrium Newton (--lm).
     lm: bool,
-    /// Absolute tolerance on |F| of the Newton iterations of the equilibrium.
+    /// Absolute tolerance on |F| of the Newton iterations of the equilibrium, and the relative one (--newton-rel).
     force_tol: f64,
+    newton_rel: f64,
+    /// Relative residual of the CG solves (--cg-tol, default 1e-4).
+    cg_tol: f64,
 }
 
 fn colour_nodes(n: usize, tets: &[[u32; 4]]) -> Vec<Vec<usize>> {
@@ -689,6 +706,8 @@ impl Problem {
         // and the step retried; it eases back after each accepted step.
         let mut sigma = self.sigma;
         let mut raised = 0;
+        let mut kicks = 0;
+        let mut best = (x.clone(), f.clone(), rn);
         for _ in 0..self.newton {
             // Already converged (e.g. the reference of a line search, from the accepted state): a
             // Newton step on a residual at round-off level only moves the soft modes.
@@ -725,16 +744,40 @@ impl Problem {
                 raised += 1;
                 continue;
             }
+            if !accepted && kicks < self.newton_kick {
+                // V4: no step lowers |F| (the active set of the midplane force at x differs from the one at
+                // the solution: the tangent is that of a kink): take the full step anyway, which changes the
+                // active set, and keep the best iterate seen.
+                kicks += 1;
+                if rn < best.2 {
+                    best = (x.clone(), f.clone(), rn);
+                }
+                let xt: Vec<[f64; 3]> = x
+                    .iter()
+                    .zip(&delta)
+                    .map(|(a, b)| [0, 1, 2].map(|d| a[d] + b[d]))
+                    .collect();
+                self.sim.set_state(&xt, &self.v0, &s);
+                self.sim.refresh_contact();
+                let ft = self.sim.total_force(&xt);
+                let rt = norm(&ft);
+                (x, f, rn) = (xt, ft, rt);
+                continue;
+            }
             if accepted {
                 raised = 0; // at most 6 raises in a row, not per solve
                 if sigma > self.sigma {
                     sigma = (sigma / 3.0).max(self.sigma);
                 }
             }
-            if !accepted || rn < (1e-3 * r0).max(self.force_tol) {
+            if !accepted || rn < (self.newton_rel * r0).max(self.force_tol) {
                 break;
             }
         }
+        if kicks > 0 && best.2 < rn {
+            (x, f, rn) = best;
+        }
+        let _ = &f;
         self.last_residual = (r0, rn);
         self.sim.set_state(&x, &self.v0, &s);
         self.sim.refresh_contact();
@@ -1423,7 +1466,7 @@ impl Problem {
         let mut rr = b2;
         let mut it = 0;
         let (mut best, mut best_rr) = (lam.clone(), rr);
-        while it < iters && rr > 1e-8 * b2 {
+        while it < iters && rr > self.cg_tol * self.cg_tol * b2 {
             let mut kp = if exact { self.k_mul(x, &p) } else { self.k_mul_fd(x, &p) };
             axpy(&mut kp, sigma, &p);
             project(&mut kp);
@@ -1740,13 +1783,19 @@ fn main() {
     let (knots, a_path, a_scale) = (knots.clone(), a_path.clone(), *a_scale);
     let mesh = netgen::read(mesh_path).unwrap();
     let t0 = Instant::now();
-    let mut sim = Simulation::new(mesh.clone(), params.clone(), Device::wgpu(DeviceKind::DefaultDevice)).unwrap();
-    let mut ad = Simulation::new(
-        mesh.clone(),
-        params.clone(),
-        Device::wgpu(DeviceKind::DefaultDevice).autodiff(),
-    )
-    .unwrap();
+    // --backend wgpu (default, f32) | ndarray (CPU, f64: the oracle of the gradient test, tests/adjoint_gradients.rs).
+    let device = match opt("--backend").map(|b| b.to_string_lossy().into_owned()).as_deref() {
+        None | Some("wgpu") => Device::wgpu(DeviceKind::DefaultDevice),
+        Some("ndarray") => {
+            #[allow(deprecated)] // burn-ndarray is deprecated since Burn 0.22 (Device::flex() replaces it)
+            let mut d = Device::ndarray();
+            d.configure(FloatDType::F64).expect("NdArray in f64");
+            d
+        }
+        Some(b) => panic!("--backend {b}: wgpu or ndarray expected"),
+    };
+    let mut sim = Simulation::new(mesh.clone(), params.clone(), device.clone()).unwrap();
+    let mut ad = Simulation::new(mesh.clone(), params.clone(), device.autodiff()).unwrap();
     if let Schedule::Nodal { a, h, core, .. } = &params.schedule {
         let table = || {
             let t = NodalTable::new(
@@ -1898,6 +1947,7 @@ fn main() {
         colours: colour_nodes(mesh.n_nodes(), &mesh.tets),
         pre_inv: Vec::new(),
         deflate: Vec::new(),
+        newton_kick: flag("--newton-kick", 5.0) as usize,
         fixed: dirichlet_mask.clone(),
         geo: None,
         w_vertex: flag("--w-vertex", 1.0),
@@ -1916,6 +1966,8 @@ fn main() {
         fd_k: args.iter().any(|a| a == "--fd-k"),
         lm: args.iter().any(|a| a == "--lm"),
         force_tol: flag("--force-tol", 1e-5),
+        newton_rel: flag("--newton-rel", 1e-3),
+        cg_tol: flag("--cg-tol", 1e-4),
     };
     println!("{} colours for the block-Jacobi preconditioner", p.colours.len());
     if p.thick_mult {
@@ -2158,9 +2210,17 @@ fn main() {
     // Cumulative loss: weights w_s / L_s(start) for every level, first level active.
     let mut norm_levels: Vec<(usize, f64, Vec<[f64; 3]>)> = Vec::new();
     if cumulative {
-        for (&(k, _), &w) in levels.iter().zip(&weights) {
+        // --level-norm l1,l2,...: the start losses of the levels given explicitly (a run from a fitted point, --theta-init,
+        // must keep the normalisation of the inversion it continues: the log line "level k=..: start loss").
+        let given: Option<Vec<f64>> = opt("--level-norm").map(|v| {
+            v.to_string_lossy()
+                .split(',')
+                .map(|t| t.parse().expect("--level-norm: numbers"))
+                .collect()
+        });
+        for (li, (&(k, _), &w)) in levels.iter().zip(&weights).enumerate() {
             let t_hat = p.level_target(k);
-            let l0 = p.level_loss(&x, k, &t_hat).0;
+            let l0 = given.as_ref().map_or_else(|| p.level_loss(&x, k, &t_hat).0, |g| g[li]);
             println!("level k={k}: start loss {l0:.4e}, weight {w}");
             norm_levels.push((k, w / l0, t_hat));
         }
@@ -2171,9 +2231,23 @@ fn main() {
     // level, not the last one; at late weeks the equilibrium noise (~1e-2 on the
     // loss) exceeds the expected decrease and the accepted steps can drift upwards.
     let keep_best = args.iter().any(|a| a == "--keep-best");
+    // --select-by rigid|loss|last (with --keep-best): which iterate the fit returns. `rigid` (default): lowest rigid
+    // rms deviation, which is also the evaluation metric; `loss`: lowest cost L (shape loss + regularisation) among the
+    // iterates of the last level, whose loss is the one minimised (no use of the evaluation metric); `last`: the
+    // last iterate, like running without --keep-best.
+    let select_by = args
+        .iter()
+        .position(|a| a == "--select-by")
+        .map_or("rigid".to_string(), |i| args[i + 1].clone());
+    assert!(
+        matches!(select_by.as_str(), "rigid" | "loss" | "last"),
+        "--select-by: rigid, loss or last"
+    );
     let crit_of = |d: &(usize, [f64; 4], [f64; 4], [f64; 4]), rigid: bool| if rigid { d.2[0] } else { d.1[0] };
     let mut best = (dev0.last().unwrap().2[0], theta.clone(), x.clone(), 0usize);
     let (mut ls, mut lr, mut gx) = p.loss(&x, &theta);
+    // Lowest cost L of the current level (reset at each level: the active levels change the loss).
+    let mut best_loss = (ls + lr, theta.clone(), x.clone(), 0usize);
     println!(
         "start: shape loss {ls:.6e}, reg {lr:.3e}; K Rayleigh {ray:.3e}, shift {sigma:.3e}; |F| {:.3e} -> {:.3e}",
         p.last_residual.0, p.last_residual.1
@@ -2725,6 +2799,122 @@ fn main() {
         tg.elapsed().as_secs_f64()
     );
 
+    if args.iter().any(|a| a == "--sensitivity") || opt("--eval-points").is_some() {
+        // E46: sensitivity of the equilibrium loss to the scalars of the model (the shear ratio mu_w / mu_g, the
+        // bulk modulus K, the thickness scale H as a uniform shift of the thickening correction c, which
+        // `--thick-mult` makes multiplicative: 1 + c = (1 + c_measured) exp(delta)).
+        let dot = |a: &[[f64; 3]], b: &[[f64; 3]]| {
+            a.iter()
+                .zip(b)
+                .map(|(p, q)| p[0] * q[0] + p[1] * q[1] + p[2] * q[2])
+                .sum::<f64>()
+        };
+        let (mu_w0, mu_g0, k0) = (
+            p.sim.params.material.mu_white,
+            p.sim.params.material.mu_gray,
+            p.sim.params.material.bulk,
+        );
+        let l0 = {
+            let (a, b, _) = p.loss(&x, &theta);
+            a + b
+        };
+        let oc = p.field_offsets().0;
+        // Loss at the equilibrium for (mu_w / mu_g, K, delta of c), warm start from the base equilibrium.
+        let eval = |p: &mut Problem, ratio: f64, kb: f64, dc: f64| -> (f64, f64) {
+            p.sim.params.material.mu_white = ratio * mu_g0;
+            p.sim.params.material.bulk = kb;
+            let mut th = theta.clone();
+            if let Some(o) = oc {
+                th[o..o + p.na].iter_mut().for_each(|v| *v += dc);
+            }
+            let xe = p.equilibrium(&th, &x, 2 * relax);
+            let (a, b, _) = p.loss(&xe, &th);
+            let res = p.last_residual.1;
+            p.sim.params.material.mu_white = mu_w0;
+            p.sim.params.material.bulk = k0;
+            (a + b, res)
+        };
+        if let Some(path) = opt("--eval-points") {
+            // One "mu_w/mu_g K delta_c" per line; writes "loss residual" per line next to it.
+            let text = std::fs::read_to_string(&path).unwrap();
+            let mut out = String::new();
+            for (i, line) in text
+                .lines()
+                .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+                .enumerate()
+            {
+                let v: Vec<f64> = line.split_whitespace().map(|t| t.parse().unwrap()).collect();
+                let t0 = Instant::now();
+                let (l, res) = eval(&mut p, v[0], v[1], v[2]);
+                out += &format!("{l:.10e} {res:.3e}\n");
+                println!(
+                    "point {i}: {line} -> loss {l:.8e}, residual {res:.2e}, {:.1}s",
+                    t0.elapsed().as_secs_f64()
+                );
+                std::fs::write(path.with_extension("out"), &out).unwrap();
+            }
+            return;
+        }
+        let (lam, it, res) = p.adjoint(&x, &gx, sigma, cg);
+        println!(
+            "sensitivity: base loss {l0:.8e}; adjoint CG {it} it (residual {res:.1e}); mu_w/mu_g {:.4}, K {k0}",
+            mu_w0 / mu_g0
+        );
+        // d loss / d ln(scalar), by the adjoint: lambda . dF/dp p, with dF/dp by a central difference of the force at fixed x.
+        for rel in [0.02, 0.05] {
+            for name in ["mu_w", "K"] {
+                let force = |p: &mut Problem, f: f64| -> Vec<[f64; 3]> {
+                    if name == "mu_w" {
+                        p.sim.params.material.mu_white = mu_w0 * f;
+                    } else {
+                        p.sim.params.material.bulk = k0 * f;
+                    }
+                    let r = p.sim.total_force(&x);
+                    p.sim.params.material.mu_white = mu_w0;
+                    p.sim.params.material.bulk = k0;
+                    r
+                };
+                let (fp, fm) = (force(&mut p, 1.0 + rel), force(&mut p, 1.0 - rel));
+                let dfdlnp: Vec<[f64; 3]> = fp
+                    .iter()
+                    .zip(&fm)
+                    .map(|(a, b)| [0, 1, 2].map(|d| (a[d] - b[d]) / (2.0 * rel)))
+                    .collect();
+                let an = dot(&lam, &dfdlnp);
+                let (lp, _) = if name == "mu_w" {
+                    eval(&mut p, (mu_w0 / mu_g0) * (1.0 + rel), k0, 0.0)
+                } else {
+                    eval(&mut p, mu_w0 / mu_g0, k0 * (1.0 + rel), 0.0)
+                };
+                let (lm, _) = if name == "mu_w" {
+                    eval(&mut p, (mu_w0 / mu_g0) * (1.0 - rel), k0, 0.0)
+                } else {
+                    eval(&mut p, mu_w0 / mu_g0, k0 * (1.0 - rel), 0.0)
+                };
+                let fd = (lp - lm) / (2.0 * rel);
+                println!(
+                    "sensitivity {name} (relative step {rel}): dL/dln p adjoint {an:.6e}, finite difference {fd:.6e}, ratio {:.4}",
+                    fd / an
+                );
+            }
+        }
+        if let Some(o) = oc {
+            let an: f64 = g[o..o + p.na].iter().sum();
+            for e in [0.0005, 0.001, 0.003] {
+                let (lp, _) = eval(&mut p, mu_w0 / mu_g0, k0, e);
+                let (lm, _) = eval(&mut p, mu_w0 / mu_g0, k0, -e);
+                let fd = (lp - lm) / (2.0 * e);
+                println!(
+                    "sensitivity H (uniform shift {e} of c, dL/d ln H): adjoint {an:.6e}, finite difference {fd:.6e}, ratio {:.4}",
+                    fd / an
+                );
+            }
+        } else {
+            println!("sensitivity H: needs --fit-fields with c");
+        }
+        return;
+    }
+
     if args.iter().any(|a| a == "--diag") {
         // Link-by-link test of the adjoint at the start equilibrium.
         let dot = |a: &[[f64; 3]], b: &[[f64; 3]]| {
@@ -2846,6 +3036,290 @@ fn main() {
         return;
     }
 
+    if let Some(mode) = opt("--hessvec") {
+        // P04 task 3 (E56): Hessian-vector products of the data misfit by central differences of adjoint
+        // gradients at theta (--theta-init: the fitted point), H_m v = [g(theta + s v) - g(theta - s v)] / 2s
+        // minus the exact Hessian of the regulariser (beta times the graph Laplacian, per block), s = eps / max|v|
+        // (--hv-eps, default 1e-3: the largest parameter change). Two equilibria and two adjoints per product.
+        //   --hessvec test      symmetry u.H_m w = w.H_m u on --hv-pairs (default 3) random smooth pairs, and independence of eps
+        //                       (--hv-eps2, default 4e-3) on one product; writes hv_test.json
+        //   --hessvec ntest     normalised symmetry test (decided by François on 18 November, after the fact): for u random
+        //                       and w = H_m u, |w.H_m u - u.H_m w| / max of the two, i.e. ||H_m u||^2 against u.H_m(H_m u),
+        //                       on --hv-pairs pairs, and independence of eps on H_m u; writes hv_ntest.json
+        //   --hv-blocks 1,2     restrict test and lanczos to the blocks listed (0 = a, 1 = c, 2 = k): the other
+        //                       blocks are frozen (conditional Hessian, P H_m P); default all blocks
+        //   --hessvec lanczos   Lanczos with full reorthogonalisation (--hv-iters steps, default 80);
+        //                       writes lanczos_alpha.npy, lanczos_beta.npy, lanczos_V.npy (steps x n), hv_base.json
+        assert!(p.law.is_empty() && !p.freeze_fields, "--hessvec: free fields only");
+        let mode = mode.to_string_lossy().into_owned();
+        if cumulative {
+            p.active = norm_levels.clone();
+        }
+        p.set_level(levels.last().unwrap().0);
+        let n = theta.len();
+        let na = p.na;
+        let kept: Vec<usize> = match opt("--hv-blocks") {
+            Some(v) => v
+                .to_string_lossy()
+                .split(',')
+                .map(|t| t.parse().expect("--hv-blocks: indices 0,1,2"))
+                .collect(),
+            None => (0..n / na).collect(),
+        };
+        assert!(
+            kept.iter().all(|b| *b < n / na),
+            "--hv-blocks: block index out of range"
+        );
+        let masked = |v: &mut Vec<f64>| {
+            for b in 0..v.len() / na {
+                if !kept.contains(&b) {
+                    v[b * na..(b + 1) * na].iter_mut().for_each(|a| *a = 0.0);
+                }
+            }
+        };
+        let (ls_b, lr_b) = {
+            let xb = p.equilibrium(&theta, &x, p.relax);
+            let (a, b, _) = p.loss(&xb, &theta);
+            (a, b)
+        };
+        println!(
+            "hessvec: n {n}, loss {ls_b:.8e}, reg {lr_b:.4e}, |F| {:?}",
+            p.last_residual
+        );
+        std::fs::write(
+            out.join("hv_base.json"),
+            format!(
+                "{{\"loss\": {ls_b:.10e}, \"reg\": {lr_b:.10e}, \"n_cortex\": {}, \"n\": {n}, \"na\": {na}, \"beta\": {}, \"blocks\": {kept:?}}}\n",
+                p.cortex.len(),
+                p.beta
+            ),
+        )
+        .unwrap();
+        let eps1 = flag("--hv-eps", 1e-3);
+        let eps2 = flag("--hv-eps2", 4e-3);
+        let nrm2 = |v: &[f64]| v.iter().map(|a| a * a).sum::<f64>().sqrt();
+        let dotv = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(u, v)| u * v).sum::<f64>();
+        // Hessian of the regulariser applied to v (graph Laplacian of every block, times beta).
+        let reg_hv = |p: &Problem, v: &[f64]| -> Vec<f64> {
+            let mut r = vec![0.0; v.len()];
+            for b in 0..v.len() / na {
+                let o = b * na;
+                for [i, j] in &p.edges {
+                    let d = p.beta * (v[o + *i] - v[o + *j]);
+                    r[o + *i] += d;
+                    r[o + *j] -= d;
+                }
+            }
+            r
+        };
+        // Gradient at the equilibrium of th, with the contact state there (midplane nodes with a force, contact pairs).
+        let grad_at = |p: &mut Problem, th: &[f64]| -> (Vec<f64>, usize, usize) {
+            let xe = p.equilibrium(th, &x, p.relax);
+            let (_, _, gxe) = p.loss(&xe, th);
+            let act = p.sim.non_elastic_force(&xe).iter().filter(|r| r[1] != 0.0).count();
+            (p.gradient(&xe, th, &gxe, sigma, cg).0, act, p.sim.n_contact_pairs())
+        };
+        let hm = |p: &mut Problem, v: &[f64], eps: f64| -> Vec<f64> {
+            let t0 = Instant::now();
+            let vmax = v.iter().fold(0.0f64, |m, a| m.max(a.abs()));
+            let s = eps / vmax;
+            let tp: Vec<f64> = theta.iter().zip(v).map(|(a, b)| a + s * b).collect();
+            let tm: Vec<f64> = theta.iter().zip(v).map(|(a, b)| a - s * b).collect();
+            let (gp, ap, cp) = grad_at(p, &tp);
+            let (gm, am, cm) = grad_at(p, &tm);
+            let rv = reg_hv(p, v);
+            let mut h: Vec<f64> = gp
+                .iter()
+                .zip(&gm)
+                .zip(&rv)
+                .map(|((a, b), r)| (a - b) / (2.0 * s) - r)
+                .collect();
+            masked(&mut h);
+            println!(
+                "  product (eps {eps:.1e}, s {s:.2e}): |H_m v| {:.4e}, |v| {:.3e}, midplane nodes {ap} / {am}, contact pairs {cp} / {cm}, {:.0}s",
+                nrm2(&h),
+                nrm2(v),
+                t0.elapsed().as_secs_f64()
+            );
+            h
+        };
+        // Random smooth vector, blocks a, c, k, S^m of white noise.
+        let mut state = flag("--hv-seed", 12345.0) as u64 ^ 0x9E37_79B9_7F4A_7C15;
+        let mut rnd = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
+        };
+        let smooth_m = flag("--hv-smooth", 20.0) as usize;
+        let mut random_vec = |p: &Problem| -> Vec<f64> {
+            let mut v = Vec::with_capacity(n);
+            for _ in 0..n / na {
+                let z: Vec<f64> = (0..na).map(|_| rnd()).collect();
+                let s = p.smooth_scalar(&z, smooth_m, false);
+                let m = s.iter().fold(0.0f64, |m, a| m.max(a.abs()));
+                v.extend(s.iter().map(|a| a / m));
+            }
+            masked(&mut v);
+            v
+        };
+        if mode == "test" {
+            let mut rows = Vec::new();
+            for pair in 0..flag("--hv-pairs", 3.0) as usize {
+                let u = random_vec(&p);
+                let w = random_vec(&p);
+                let hu = hm(&mut p, &u, eps1);
+                let hw = hm(&mut p, &w, eps1);
+                let (a, b) = (dotv(&w, &hu), dotv(&u, &hw));
+                let sym = (a - b).abs() / a.abs().max(b.abs());
+                println!("symmetry pair {pair}: w.H u {a:.6e}, u.H w {b:.6e}, relative difference {sym:.3e}");
+                let mut row = format!("{{\"pair\": {pair}, \"wHu\": {a:.8e}, \"uHw\": {b:.8e}, \"sym\": {sym:.4e}");
+                if pair == 0 {
+                    let hu2 = hm(&mut p, &u, eps2);
+                    let d: Vec<f64> = hu.iter().zip(&hu2).map(|(a, b)| a - b).collect();
+                    let rel = nrm2(&d) / nrm2(&hu);
+                    let rq = (dotv(&u, &hu) - dotv(&u, &hu2)).abs() / dotv(&u, &hu).abs();
+                    println!(
+                        "eps independence (u): |H u(eps1) - H u(eps2)| / |H u(eps1)| {rel:.3e}; Rayleigh u.H u: {:.6e} vs {:.6e} (relative {rq:.3e})",
+                        dotv(&u, &hu),
+                        dotv(&u, &hu2)
+                    );
+                    row.push_str(&format!(
+                        ", \"eps1\": {eps1:e}, \"eps2\": {eps2:e}, \"eps_vec\": {rel:.4e}, \"eps_rayleigh\": {rq:.4e}"
+                    ));
+                }
+                row.push('}');
+                rows.push(row);
+            }
+            std::fs::write(out.join("hv_test.json"), format!("[{}]\n", rows.join(",\n"))).unwrap();
+            return;
+        }
+        if mode == "ntest" {
+            // Same symmetry test with w = H_m u: the scalar product w.H_m u = ||H_m u||^2 is large (the random pairs of
+            // `test` give products near zero, so their relative difference is ill-conditioned). One more product per pair.
+            let mut rows = Vec::new();
+            for pair in 0..flag("--hv-pairs", 3.0) as usize {
+                let u = random_vec(&p);
+                let hu = hm(&mut p, &u, eps1);
+                let hhu = hm(&mut p, &hu, eps1);
+                let (a, b) = (dotv(&hu, &hu), dotv(&u, &hhu));
+                let sym = (a - b).abs() / a.abs().max(b.abs());
+                println!(
+                    "normalised symmetry pair {pair}: |H u|^2 {a:.6e}, u.H(H u) {b:.6e}, relative difference {sym:.3e}"
+                );
+                let mut row = format!("{{\"pair\": {pair}, \"HuHu\": {a:.8e}, \"uHHu\": {b:.8e}, \"sym\": {sym:.4e}");
+                if pair == 0 {
+                    let hu2 = hm(&mut p, &u, eps2);
+                    let d: Vec<f64> = hu.iter().zip(&hu2).map(|(a, b)| a - b).collect();
+                    let rel = nrm2(&d) / nrm2(&hu);
+                    println!("eps independence (u): |H u(eps1) - H u(eps2)| / |H u(eps1)| {rel:.3e}");
+                    row.push_str(&format!(
+                        ", \"eps1\": {eps1:e}, \"eps2\": {eps2:e}, \"eps_vec\": {rel:.4e}"
+                    ));
+                }
+                row.push('}');
+                rows.push(row);
+            }
+            std::fs::write(out.join("hv_ntest.json"), format!("[{}]\n", rows.join(",\n"))).unwrap();
+            return;
+        }
+        if mode == "blocks" {
+            // 3 x 3 matrix M_ij = u_i . H_m u_j of one random smooth vector per block (a, c, k), each supported on its own
+            // block: M_ij against M_ji shows which block carries the asymmetry. Writes hv_blocks.json.
+            let nb = n / na;
+            let us: Vec<Vec<f64>> = (0..nb)
+                .map(|b| {
+                    let full = random_vec(&p);
+                    let mut u = vec![0.0; n];
+                    u[b * na..(b + 1) * na].copy_from_slice(&full[b * na..(b + 1) * na]);
+                    u
+                })
+                .collect();
+            let hus: Vec<Vec<f64>> = us.iter().map(|u| hm(&mut p, u, eps1)).collect();
+            let mut mat = vec![vec![0.0; nb]; nb];
+            for i in 0..nb {
+                for j in 0..nb {
+                    mat[i][j] = dotv(&us[i], &hus[j]);
+                }
+            }
+            for i in 0..nb {
+                println!("block matrix row {i}: {:?}", mat[i]);
+            }
+            for i in 0..nb {
+                for j in i + 1..nb {
+                    let (a, b) = (mat[i][j], mat[j][i]);
+                    println!(
+                        "block symmetry ({i},{j}): {a:.5e} vs {b:.5e}, relative difference {:.3e}",
+                        (a - b).abs() / a.abs().max(b.abs())
+                    );
+                }
+            }
+            std::fs::write(out.join("hv_blocks.json"), format!("{mat:?}\n")).unwrap();
+            return;
+        }
+        if mode == "within" {
+            // Symmetry inside each block: two random smooth vectors supported on the same block b,
+            // w.H_m u against u.H_m w (b = a, c, k). Writes hv_within.json.
+            let nb = n / na;
+            let mut rows = Vec::new();
+            for b in 0..nb {
+                let mut pick = |p: &Problem| {
+                    let full = random_vec(p);
+                    let mut u = vec![0.0; n];
+                    u[b * na..(b + 1) * na].copy_from_slice(&full[b * na..(b + 1) * na]);
+                    u
+                };
+                let (u, w) = (pick(&p), pick(&p));
+                let hu = hm(&mut p, &u, eps1);
+                let hw = hm(&mut p, &w, eps1);
+                let (x1, x2) = (dotv(&w, &hu), dotv(&u, &hw));
+                println!(
+                    "within block {b}: w.H u {x1:.5e}, u.H w {x2:.5e}, relative difference {:.3e}; u.H u {:.5e}, w.H w {:.5e}",
+                    (x1 - x2).abs() / x1.abs().max(x2.abs()),
+                    dotv(&u, &hu),
+                    dotv(&w, &hw)
+                );
+                rows.push(format!("[{b}, {x1:.6e}, {x2:.6e}]"));
+            }
+            std::fs::write(out.join("hv_within.json"), format!("[{}]\n", rows.join(", "))).unwrap();
+            return;
+        }
+        assert!(mode == "lanczos", "--hessvec test|ntest|blocks|within|lanczos");
+        let iters = flag("--hv-iters", 80.0) as usize;
+        let mut q = random_vec(&p);
+        let c0 = nrm2(&q);
+        q.iter_mut().for_each(|a| *a /= c0);
+        let (mut vs, mut alphas, mut betas): (Vec<Vec<f64>>, Vec<f64>, Vec<f64>) = (Vec::new(), Vec::new(), Vec::new());
+        for j in 0..iters {
+            let mut w = hm(&mut p, &q, eps1);
+            let alpha = dotv(&q, &w);
+            vs.push(q.clone());
+            for _ in 0..2 {
+                for v in &vs {
+                    let c = dotv(v, &w);
+                    w.iter_mut().zip(v).for_each(|(a, b)| *a -= c * b);
+                }
+            }
+            let beta = nrm2(&w);
+            alphas.push(alpha);
+            println!("lanczos {}: alpha {alpha:.5e}, beta {beta:.5e}", j + 1);
+            let stop = !(beta > 1e-12 * alpha.abs().max(1e-300));
+            if j + 1 == iters || j % 10 == 9 || stop {
+                let flat: Vec<f64> = vs.iter().flatten().copied().collect();
+                npy::write_f64(out.join("lanczos_V.npy"), &[vs.len(), n], &flat).unwrap();
+                npy::write_f64(out.join("lanczos_alpha.npy"), &[alphas.len()], &alphas).unwrap();
+                npy::write_f64(out.join("lanczos_beta.npy"), &[betas.len()], &betas).unwrap();
+            }
+            if stop {
+                break;
+            }
+            betas.push(beta);
+            q = w.iter().map(|a| a / beta).collect();
+        }
+        npy::write_f64(out.join("lanczos_beta.npy"), &[betas.len()], &betas).unwrap();
+        return;
+    }
+
     if check {
         // Directional finite difference along -g, normalised to max |d| = 0.01 (x --check-scale).
         let gmax = g.iter().fold(0.0f64, |m, v| m.max(v.abs()));
@@ -2853,7 +3327,53 @@ fn main() {
             .iter()
             .map(|v| -0.01 * flag("--check-scale", 1.0) * v / gmax)
             .collect();
-        for h in [0.5, 1.0, 2.0] {
+        // Active set of the midplane force at the base equilibrium (V4): nodes with a non-zero
+        // y force, offset |y - midplane| in units of the mesh spacing.
+        if let Some(mpy) = p.sim.params.contact.midplane {
+            let pr = &p.sim.params;
+            let (a, kb, hc) = (pr.dynamics.mesh_spacing, pr.material.bulk, pr.repulsive_skin());
+            let c = a * a * kb / hc;
+            let fy: Vec<f64> = p.sim.non_elastic_force(&x).iter().map(|r| r[1]).collect();
+            let mut off: Vec<f64> = fy.iter().filter(|v| **v != 0.0).map(|v| v.abs() / c / a).collect();
+            off.sort_by(|u, v| u.partial_cmp(v).unwrap());
+            let q = |f: f64| {
+                off.get(((off.len() as f64 - 1.0) * f) as usize)
+                    .copied()
+                    .unwrap_or(f64::NAN)
+            };
+            let ymax = x.iter().map(|r| r[1]).fold(f64::MIN, f64::max);
+            let ymin = x.iter().map(|r| r[1]).fold(f64::MAX, f64::min);
+            println!(
+                "midplane {mpy}: {} nodes with a force (of {}), offset/a: min {:.3e} p10 {:.3e} median {:.3e} p90 {:.3e} max {:.3e}; y range of the nodes [{ymin:.6}, {ymax:.8}]",
+                off.len(), x.len(), q(0.0), q(0.1), q(0.5), q(0.9), q(1.0)
+            );
+            println!(
+                "midplane: nodes with offset/a below 1e-4, 1e-3, 1e-2, 1e-1: {:?}",
+                [1e-4, 1e-3, 1e-2, 1e-1].map(|t| off.iter().filter(|v| **v < t).count())
+            );
+        }
+        let l0 = {
+            let xb = p.equilibrium(&theta, &x, 2 * relax);
+            let (a, b, _) = p.loss(&xb, &theta);
+            a + b
+        };
+        let l0b = {
+            let xb = p.equilibrium(&theta, &x, 2 * relax);
+            let (a, b, _) = p.loss(&xb, &theta);
+            a + b
+        };
+        println!(
+            "check base loss: {l0:.8e} (second evaluation {l0b:.8e}); residual {:?}",
+            p.last_residual
+        );
+        let hs: Vec<f64> = match std::env::var("CHECK_HS") {
+            Ok(v) => v.split(',').map(|t| t.parse().unwrap()).collect(),
+            Err(_) => [0.5, 1.0, 2.0]
+                .into_iter()
+                .take(flag("--check-steps", 3.0) as usize)
+                .collect(),
+        };
+        for h in hs {
             let tp: Vec<f64> = theta.iter().zip(&dir).map(|(a, d)| a + h * d).collect();
             let tm: Vec<f64> = theta.iter().zip(&dir).map(|(a, d)| a - h * d).collect();
             let xp = p.equilibrium(&tp, &x, 2 * relax);
@@ -2868,8 +3388,30 @@ fn main() {
             };
             let fd = (lp - lm) / (2.0 * h);
             let an: f64 = g.iter().zip(&dir).map(|(a, b)| a * b).sum();
+            if p.sim.params.contact.midplane.is_some() {
+                let act = |xs: &[[f64; 3]]| {
+                    let f = p.sim.non_elastic_force(xs);
+                    let n = f.iter().filter(|r| r[1] != 0.0).count();
+                    let m = f.iter().fold(0.0f64, |m, r| m.max(r[1].abs()));
+                    (n, m)
+                };
+                println!(
+                    "check-detail h = {h}: midplane nodes with a force (count, max |f_y|): base {:?}, +h {:?}, -h {:?}",
+                    act(&x),
+                    act(&xp),
+                    act(&xm)
+                );
+            }
+            println!("check-detail h = {h}: loss at +h {lp:.8e}, at -h {lm:.8e}");
             println!(
-                "check h = {h}: finite difference {fd:.4e}, adjoint {an:.4e}, ratio {:.3}; |F| {:.2e} -> {:.2e}",
+                "check-detail h = {h}: one-sided finite differences, forward {:.6e} (ratio {:.6}), backward {:.6e} (ratio {:.6})",
+                (lp - l0) / h,
+                (lp - l0) / h / an,
+                (l0 - lm) / h,
+                (l0 - lm) / h / an
+            );
+            println!(
+                "check h = {h}: finite difference {fd:.6e}, adjoint {an:.6e}, ratio {:.6}; |F| {:.2e} -> {:.2e}",
                 fd / an,
                 p.last_residual.0,
                 p.last_residual.1
@@ -2904,6 +3446,7 @@ fn main() {
             (ls, lr, gx) = p.loss(&x, &theta);
             let (gn, _, _) = p.gradient(&x, &theta, &gx, sigma, cg);
             g = gn;
+            best_loss = (ls + lr, theta.clone(), x.clone(), k);
         }
         // Parameter resolution of this level: theta = theta + S^m z (m = 0: theta itself).
         let pm = (param_smooth * level as f64).round() as usize;
@@ -3075,6 +3618,9 @@ fn main() {
             if last.2[0] < best.0 {
                 best = (last.2[0], theta.clone(), x.clone(), k);
             }
+            if ls + lr < best_loss.0 {
+                best_loss = (ls + lr, theta.clone(), x.clone(), k);
+            }
             if tol_mm > 0.0 && crit < tol_mm {
                 println!(
                     "iter {k}: {} rms deviation below {tol_mm} mm, done",
@@ -3106,15 +3652,24 @@ fn main() {
         println!("final loss per level: {}", report.join(", "));
     }
 
-    if keep_best && best.3 != k {
+    let chosen = match select_by.as_str() {
+        "loss" => Some(best_loss),
+        "last" => None,
+        _ => Some(best),
+    };
+    if let Some(chosen) = chosen.filter(|c| keep_best && c.3 != k) {
+        let what = if select_by == "loss" {
+            format!("cost {:.6e}", chosen.0)
+        } else {
+            format!("rigid rms {:.3} mm", chosen.0)
+        };
         println!(
-            "keep-best: iterate {} restored (rigid rms {:.3} mm), saved as iterate {}",
-            best.3,
-            best.0,
+            "keep-best ({select_by}): iterate {} restored ({what}), saved as iterate {}",
+            chosen.3,
             k + 1
         );
-        theta = best.1;
-        x = best.2;
+        theta = chosen.1;
+        x = chosen.2;
         save_rows(out.join(format!("x_{}.npy", k + 1)), &x);
         npy::write_f64(out.join(format!("theta_{}.npy", k + 1)), &[theta.len()], &theta).unwrap();
     }
