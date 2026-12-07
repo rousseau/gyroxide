@@ -760,3 +760,632 @@ Chaîne refaite intégralement avec ce matériau (`tools/real_chain.sh`, 28–29
   0,21) ; l'adjoint sur ces états hors équilibre échoue (CG résidu 1) et θ ne bouge pas. Chaîne
   arrêtée. Le saut d'une semaine de croissance dans un tissu quasi incompressible demande une
   continuation en temps (`tools/time_ramp.sh`), non tentée.
+
+## Version de référence (P02, branche `l1-isbi`, 9 novembre 2026)
+
+Point de départ de l'article ISBI 2027 et des lots suivants. Première tranche (tâches 1 et 2) ; les tâches 3 à 5
+restent à faire (fin de la section).
+
+### Table 1 depuis zéro : un script (tâche 1)
+
+`tools/table1_repro.sh [étape ...]` enchaîne les étapes `build`, `tab` (loi d'origine), `remodel` (croissance
+mesurée), `paper` (croissance estimée, `tools/paper_chain.sh`), `eval` (tableau de bord de `gyroxide eval`) et `check`
+(`tools/table1_check.py` contre `table_metrics.json`). Le commit, le binaire et les configurations sont notés dans
+`out/table1_repro/provenance.txt`, la durée de chaque étape dans `duree.tsv`, celle de chaque semaine de la chaîne
+estimée dans `duree_semaines.tsv`. Il n'y a pas de graine aléatoire à figer, mais la chaîne n'est **pas déterministe** d'un
+lancement à l'autre (voir plus bas). Vérifié le 9 novembre sur la PGX : `eval` puis `check` sur les runs régénérés du 8 novembre (133 s ;
+mêmes 60 cellules, même écart maximal 11,06 % que dans `validation.md`). Les étapes `build`, `tab`, `remodel` et
+`paper` n'ont pas été relancées de bout en bout (plus d'une journée de calcul) : leurs commandes sont celles qui
+ont produit `out/regen`, reconstituées du journal (`out/regen/*.log`) et de `docs/validation.md`.
+
+**Temps de calcul par semaine** (chaîne estimée, `out/paper/fit<SG>_lbm`, premier au dernier fichier du dossier ;
+PGX, 20 cœurs partagés avec d'autres sessions, 7 au 8 novembre) :
+
+| SG | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| minutes | 98 | 7 | 10 | 10 | 22 | 21 | 25 | 24 | 39 | 4 | 177 | 337 | 311 | 330 | 241 |
+
+Au total 1 655 min, environ 27,6 h. `docs/validation.md` dit « environ 15 min par semaine » : vrai de SG 23 à 30
+(7 à 39 min), faux à partir de SG 32 (3 à 5,6 h par semaine : équilibre de départ plus long, gradient adjoint à
+300 à 380 itérations de CG, recherche linéaire qui rejette des pas). SG 22 compte l'équilibre de départ de la chaîne.
+Croissance mesurée (`remodel_a0`, SG 22 à 36) et loi d'origine (`atlas_w21_tab`, 43 845 pas) : 2 571 s pour la
+seconde sur le GPU (58,6 ms par pas).
+
+**Variation d'un run à l'autre.** Le départ de l'ajustement de SG 33 (même état, mêmes options) rejoué le 9 novembre
+(`out/determinisme/fit33_lbm`) redonne le départ à quatre chiffres (écart rigide 1,833 mm, perte de départ),
+l'itération 1 à sept chiffres de perte (3,220106) mais pas la suite : perte de l'itération 2 de 3,215237 contre
+3,215431, de l'itération 6 de 3,196870 contre 3,189107 (0,24 %), nombre d'itérations de CG de l'itération 1 de 302
+contre 362, itération rejetée à 7 dans un cas et à 8 dans l'autre ; l'écart rigide de l'itération 7 est de
+1,838 contre 1,836 mm. Le calcul n'est donc pas reproductible bit à bit d'un lancement à l'autre (somme parallèle
+sur les cœurs et opérations GPU dans l'ordre des fils ; non départagées) ; l'écart est faible à chaque semaine, mais
+il s'ajoute d'une semaine à l'autre, puisque chaque semaine part de l'état rendu par la précédente.
+
+### SG 33 estimé et SG 36 estimé : ce que sont ces lignes
+
+`--keep-best` rend **l'itéré 0, l'état de départ de la semaine, à SG 31, 33 et 36** (`keep-best: iterate 0
+restored` dans `fit31_lbm.log`, `fit33_lbm.log` et `fit36_lbm.log`) : à ces semaines, l'ajustement n'abaisse pas
+l'écart rigide, qui monte au fil des itérations (SG 33 : 1,833 au départ, 1,838 à l'itération 8). La ligne
+« croissance estimée » de SG 33 et de SG 36 est donc l'état de la semaine précédente déplacé par la chaîne de
+référence avec les corrections de croissance de la semaine d'avant, pas un ajustement de la semaine. À SG 34 et 35, l'itéré
+rendu est le 4e, pour 1,980 et 2,074 mm contre un départ de 1,981 et 2,075 : un gain de 0,001 mm. De SG 33 à 36,
+l'ajustement n'améliore donc pas l'écart ; SG 32 est la dernière semaine ajustée (1,653 → 1,638 mm).
+
+- **SG 33, écart avec l'article** (corrélation 0,845 contre 0,859, profondeur 1,407 contre 1,434, RMS 0,30 %) : la
+  cause n'est pas isolée. Ce qui est établi : le départ de la semaine se reproduit à quatre chiffres (ci-dessus), donc
+  l'écart ne vient pas du calcul de la semaine mais de l'état hérité de SG 32 ; or les itérations d'une même
+  semaine divergent d'un run à l'autre dans les mêmes proportions (0,24 % de perte, 0,002 mm d'écart rigide en
+  7 itérations). Hypothèse la plus économique : la variation d'un run à l'autre, accumulée de SG 22 à 32. Pour la
+  trancher, il faudrait rejouer SG 31 à 33 deux fois (environ 8 h) et comparer les états rendus ; non fait.
+- **SG 36, deux valeurs à garder côte à côte** (écart rigide RMS, p95 en mm, corrélation de courbure, profondeur de
+  sillon en mm, indice de plissement relatif) :
+
+  | SG 36 estimé | RMS | p95 | corr. | prof. | IG |
+  |---|---|---|---|---|---|
+  | article (`out/full/fit36_lbmf`, chaîne lobaire antérieure ; absente de la PGX, valeurs de `table_metrics.json`) | 2,096 | 3,459 | 0,874 | 1,677 | 0,847 |
+  | chaîne `paper_chain` régénérée (`out/paper/fit36_lbm`) | 2,152 | 3,517 | 0,827 | 1,535 | 0,821 |
+
+  La ligne publiée n'est pas régénérable par le dépôt (`out/full` n'existe ni sur la PGX ni dans `garage:dev-gyroxide/out`) ; la chaîne
+  régénérée l'est (script ci-dessus) mais est un peu moins bonne. **À garder dans l'article : la chaîne régénérée.**
+  C'est celle que le script reproduit, d'un seul protocole de SG 22 à 36 (`paper_chain.sh`), et la seule dont les
+  cinq semaines de la Table 1 se lisent dans les mêmes dossiers. Le coût : SG 36 passe de 2,096 à 2,152 mm
+  (corrélation de 0,874 à 0,827), et la phrase de l'article sur SG 36 est à relire ; le texte de l'article n'a pas
+  été modifié. La décision reste à François.
+- **Persistance SG 26 de l'article** : 0,907 mm publié contre 1,008 mm pour la définition cohérente (atlas SG 25 et
+  SG 26 tous deux à l'échelle), p95 1,448 contre 1,591 ; la cellule publiée est à corriger (mélange d'un atlas SG 25
+  brut et d'un atlas SG 26 à l'échelle, qui redonne 0,917 mm).
+
+### Sélection de l'itéré (tâche 2)
+
+`adjoint_week --keep-best` garde l'itéré de plus faible écart rigide au niveau le plus fin, qui est aussi la mesure
+d'évaluation : on choisit sur ce qu'on mesure. Nouvelle option `--select-by rigid|loss|last` (avec `--keep-best` ;
+défaut `rigid`, le comportement d'avant, résultats publiés inchangés) : `loss` garde l'itéré de coût L minimal
+(perte de forme + régularisation) parmi ceux du dernier niveau, départ du niveau compris, sans regarder la mesure
+d'évaluation ; `last` garde le dernier. Le coût d'un niveau n'est comparable qu'à l'intérieur du niveau (les niveaux
+s'ajoutent à la perte), d'où la restriction. Vérifiée en fonctionnement sur SG 22 (4 + 4 itérations, coût décroissant,
+`loss` = dernier itéré, écart rigide 0,020 mm ; chemin « un itéré antérieur est restauré » non exercé : aucun cas
+du genre dans ce court test ; il l'est par le test de `tools/select_iterate.py`, qui reproduit la règle sur journal).
+
+**Refaire la Table 1 avec `loss` : fait après coup, sans rejouer la chaîne.** Comme tous les itérés sont dans les
+journaux et sur disque, `tools/select_iterate.py out/paper/fit{22..36}_lbm.log` donne l'itéré que chaque règle aurait
+rendu et son écart rigide ; `gyroxide eval out/paper/fit<SG>_lbm/x_<k>.npy` donne la ligne complète de la Table 1.
+Pas de rejeu de chaîne : en chaîne, la semaine suivante partirait de l'itéré choisi (27,6 h de calcul, hors de portée
+d'un lancement) ; l'effet de la règle sur une semaine donnée, à départ égal, est borné ci-dessous.
+
+| SG | 26 | 28 | 30 | 31 | 32 | 33 | 34 | 35 | 36 |
+|---|---|---|---|---|---|---|---|---|---|
+| écart rigide, `rigid` (mm) | 0,343 | 0,687 | 1,137 | 1,427 | 1,638 | 1,833 | 1,980 | 2,074 | 2,152 |
+| écart rigide, `loss` (mm) | 0,343 | 0,687 | 1,137 | 1,427 | 1,638 | 1,838 | 1,986 | 2,081 | 2,155 |
+| écart rigide, `last` (mm) | 0,343 | 0,687 | 1,137 | 1,427 | 1,639 | 1,838 | 1,988 | 2,081 | 2,155 |
+
+Les deux règles coïncident de SG 22 à 32 (même itéré, ou à 0,001 mm). À SG 33–36, `loss` rend un itéré ajusté au
+lieu de l'état de départ, 0,3 % plus loin de l'atlas (0,003 à 0,007 mm). Lignes complètes de la Table 1 (écart
+rigide RMS et p95 en mm, corrélation, profondeur en mm, indice de plissement) :
+
+| SG | règle | RMS | p95 | corr. | prof. | IG |
+|---|---|---|---|---|---|---|
+| 33 | `rigid` (départ, itéré 0) | 1,833 | 3,030 | 0,845 | 1,407 | 0,872 |
+| 33 | `loss` (itéré 8) | 1,838 | 3,032 | 0,849 | 1,413 | 0,874 |
+| 36 | `rigid` (départ, itéré 0) | 2,152 | 3,517 | 0,827 | 1,535 | 0,821 |
+| 36 | `loss` (itéré 60) | 2,155 | 3,491 | 0,854 | 1,584 | 0,834 |
+
+SG 26, 28 et 30 : identiques à trois décimales. **Conclusion** : la sélection sur la mesure d'évaluation ne
+gonfle pas la Table 1 de façon sensible (au plus 0,3 % sur l'écart, à départ égal) ; sélectionner sur le coût L est
+même un peu meilleur sur la corrélation et la profondeur à SG 36 (0,854 contre 0,827 ; 1,584 contre 1,535 mm), parce
+que l'itéré 0 n'est alors pas l'itéré rendu. Recommandation : `loss` pour la version de référence (c'est le critère
+qui est minimisé et il ne regarde pas l'atlas de la semaine évaluée). Une chaîne refaite avec `loss` reste à
+produire pour confirmer l'effet cumulé.
+
+### Variabilité d'une exécution à l'autre : SG 32 → 33 (E33, tranche 1)
+
+Trois répétitions du même ajustement (mêmes entrées que `paper_chain.sh` : état de départ `ckpt_w33_from_lbm33`, loi de
+SG 32, options identiques, `--select-by loss`), lancées ensemble le 9 novembre : `tools/variabilite_sg33.sh <n>`,
+sorties `out/variabilite/rep<n>/fit33_lbm` ; la chaîne d'origine (`out/paper/fit33_lbm`, sélection `rigid`) en regard.
+Itérations (perte de forme + régularisation, écart rigide en mm) :
+
+| itération | origine | rép. 1 | rép. 2 | rép. 3 |
+|---|---|---|---|---|
+| 1 | 3,238936 / 1,834 | 3,238936 / 1,834 | 3,238936 / 1,834 | 3,238936 / 1,834 |
+| 5 | 3,213938 / 1,834 | 3,213938 / 1,834 | 3,213935 / 1,834 | 3,213938 / 1,834 |
+| 6 | 3,216410 / 1,837 | 3,216410 / 1,837 | 3,216514 / 1,837 | 3,216516 / 1,837 |
+| 7 | 3,218859 / 1,838 | 3,218858 / 1,838 | 3,219406 / 1,838 | 3,219409 / 1,838 |
+| 8 | 3,219653 / 1,838 | 3,219654 / 1,838 | 3,225379 / 1,839 | 3,225380 / 1,839 |
+
+**Les quatre exécutions sont identiques à six chiffres jusqu'à l'itération 5, puis la trajectoire bifurque à l'itération
+6 à 8** (écart de perte de 3e-5, puis de 0,18 % à l'itération 8) : la répétition 1 suit l'origine (le premier niveau, à
+lissage 10, s'arrête après 9 itérations et le second niveau commence à 4,2269), les répétitions 2 et 3 prennent un autre
+pas dans la recherche linéaire à l'itération 7 et poursuivent le premier niveau jusqu'à ses 30 itérations (perte de
+3,13 à l'itération 29). L'écart rigide, lui, ne bouge pas : il ne diffère que de 0,001 mm entre exécutions à une même
+itération (1,838 contre 1,839 à l'itération 8, 1,836 à l'itération 15 et 20 pour les répétitions 2 et 3). **Le
+non-déterminisme change donc le chemin (nombre d'itérations, niveau atteint) bien plus que l'écart rigide à une
+itération donnée.** Les trois répétitions ont fini (10 novembre) : la sélection `loss` rend l'itéré 8 (répétition 1, 1er niveau arrêté à
+9 itérations, 11 au total), l'itéré 33 (répétition 2) et l'itéré 44 (répétition 3) ; `gyroxide eval` de chacun
+(`out/variabilite/eval/rep<n>_estimated_33.json`) donne les états finaux :
+
+| SG 33 | RMS (mm) | p95 (mm) | corr. | prof. (mm) | IG |
+|---|---|---|---|---|---|
+| origine (`rigid`, départ) | 1,8329 | 3,0300 | 0,8447 | 1,4072 | 0,8721 |
+| rép. 1 (itéré 8) | 1,8377 | 3,0320 | 0,8492 | 1,4135 | 0,8742 |
+| rép. 2 (itéré 33) | 1,8388 | 3,0192 | 0,8617 | 1,4311 | 0,8787 |
+| rép. 3 (itéré 44) | 1,8376 | 3,0178 | 0,8617 | 1,4315 | 0,8789 |
+| **étendue des 3 répétitions** | **0,0012 (0,07 %)** | **0,0142 (0,5 %)** | **0,0125 (1,5 %)** | **0,0181 (1,3 %)** | **0,0047 (0,5 %)** |
+
+Les répétitions 2 et 3 finissent à 0,002 (corrélation) et 0,0004 (profondeur) l'une de l'autre : la bifurcation ne
+sépare en pratique que deux chemins (arrêt du premier niveau à 9 itérations, ou poursuite jusqu'à 30). **Seuil de gain
+pour les lots suivants (SG 33, un seul départ, trois répétitions, donc un minimum) : écart rigide RMS 0,002 mm
+(0,1 %), p95 0,015 mm (0,5 %), corrélation de courbure 0,013 (1,5 %), profondeur de sillon 0,02 mm (1,3 %), indice de
+plissement 0,005 (0,5 %).** Un écart plus petit n'est pas un gain. Avec trois répétitions l'étendue sous-estime sans
+doute l'étendue vraie ; elle ne dit rien de l'accumulation sur la chaîne (SG 22 → 36), où l'écart de départ de chaque
+semaine se propage : les écarts de chaîne se jugent contre ce seuil sans le garantir. Ce seuil vaut en attendant que le
+non-déterminisme du contact soit traité (étape à part, après P03).
+
+**D'où vient le non-déterminisme** (non corrigé) :
+- `adjoint_week` ne contient aucun parallélisme sur CPU (ni `rayon` ni fils : sommes en f64 séquentielles) ; tout le
+  calcul physique tourne sur le GPU (wgpu, f32).
+- Deux processus lancés sur le même état de départ donnent **les mêmes chiffres à tous les chiffres imprimés** pour le
+  départ, le gradient (CG de 302 itérations), l'adjoint, la symétrie de K et le test du gradient (`--diag`, 9 novembre,
+  `out/variabilite/diag`) ; un produit K·v répété dans le même processus est identique au bit (écart 0). Le gradient
+  analytique de la perte coïncide avec les différences finies à 1e-6 (rapport 0,999999).
+- Avec le contact désactivé (`enabled = false`, `configs/mu_test/mu2_full_paper_carry_lbm33_nocontact.toml`), deux
+  processus donnent **les mêmes quatre premières itérations à tous les chiffres imprimés** (3,220106 ; 3,215240 ;
+  3,208265 ; 3,201372, mêmes nombres d'itérations de CG). Avec le contact, les itérations 2 et suivantes diffèrent d'un
+  processus à l'autre (3,215237 contre 3,215431 à l'itération 2 dans le premier rejeu).
+- Piste la plus probable, **non démontrée** : le contact (liste de candidats et accumulation des forces de contact par
+  `scatter` sur le GPU, dont l'ordre d'addition en f32 n'est pas fixé) ; le départ n'est pas touché, parce que le contact
+  n'y est pas actif. Pour trancher : rejouer plus de quatre itérations sans contact (il n'y a que quatre), ou rendre
+  l'accumulation du contact déterministe et refaire la comparaison.
+
+### Sensibilité au rapport μ_g/μ_w, croissance mesurée (E33, tranche 1)
+
+Le rapport de la référence est μ_g/μ_w = 2 (`mu_gray = 1`, `mu_white = 0,5`). Étude sur le seul bras mesuré
+(`tools/remodel_chain.py --alpha 0`, SG 22 à 36, configurations `configs/mu_test/mu_r<tag>_s.toml`, sorties
+`out/remodel_r<tag>`) à μ_g/μ_w = 0,5 (`mu_white = 2`), 0,857 (`mu_white = 1,167`, la loi d'origine) et 1
+(`mu_white = 1`). Les étiquettes `r0500`, `r0857`, `r1000` des dossiers sont ces rapports μ_g/μ_w × 1000. Les trois
+chaînes arrivent à SG 36 sans élément retourné ni arrêt (écart rigide de la chaîne à SG 36 : 2,806 mm pour la référence,
+2,683 / 2,665 / 2,613 mm pour 1 / 0,857 / 0,5). Table 1 (croissance mesurée, `gyroxide eval`, mêmes cibles) face à la
+référence ; chaque cellule est la valeur puis son écart relatif à la référence :
+
+```
+ SG bras            RMS              p95             corr             prof               IG        
+ 26 ref           0.520   +0.0%    1.049   +0.0%    0.837   +0.0%    0.644   +0.0%    0.975   +0.0%
+ 26 mug_mw_0.5    0.511   -1.7%    1.036   -1.3%    0.835   -0.2%    0.631   -2.1%    0.971   -0.4%
+ 26 mug_mw_0.857    0.513   -1.2%    1.041   -0.8%    0.836   -0.1%    0.635   -1.4%    0.972   -0.3%
+ 26 mug_mw_1      0.514   -1.1%    1.042   -0.6%    0.836   -0.1%    0.637   -1.1%    0.973   -0.2%
+ 28 ref           1.193   +0.0%    2.348   +0.0%    0.657   +0.0%    0.743   +0.0%    0.933   +0.0%
+ 28 mug_mw_0.5    1.133   -5.1%    2.307   -1.7%    0.650   -0.9%    0.708   -4.7%    0.922   -1.1%
+ 28 mug_mw_0.857    1.148   -3.8%    2.322   -1.1%    0.653   -0.6%    0.719   -3.1%    0.925   -0.8%
+ 28 mug_mw_1      1.154   -3.3%    2.326   -0.9%    0.653   -0.5%    0.723   -2.7%    0.926   -0.7%
+ 30 ref           1.866   +0.0%    3.418   +0.0%    0.493   +0.0%    0.829   +0.0%    0.874   +0.0%
+ 30 mug_mw_0.5    1.753   -6.0%    3.344   -2.2%    0.479   -2.8%    0.763   -8.0%    0.855   -2.2%
+ 30 mug_mw_0.857    1.800   -3.5%    3.389   -0.8%    0.484   -1.8%    0.782   -5.7%    0.860   -1.6%
+ 30 mug_mw_1      1.811   -2.9%    3.397   -0.6%    0.485   -1.5%    0.789   -4.9%    0.862   -1.4%
+ 33 ref           2.532   +0.0%    4.397   +0.0%    0.369   +0.0%    0.990   +0.0%    0.798   +0.0%
+ 33 mug_mw_0.5    2.368   -6.5%    4.281   -2.6%    0.348   -5.7%    0.830  -16.2%    0.765   -4.1%
+ 33 mug_mw_0.857    2.407   -4.9%    4.310   -2.0%    0.354   -3.9%    0.874  -11.7%    0.774   -3.0%
+ 33 mug_mw_1      2.418   -4.5%    4.318   -1.8%    0.357   -3.2%    0.892   -9.9%    0.777   -2.6%
+ 36 ref           2.785   +0.0%    4.829   +0.0%    0.323   +0.0%    1.076   +0.0%    0.755   +0.0%
+ 36 mug_mw_0.5    2.617   -6.0%    4.688   -2.9%    0.298   -7.9%    0.867  -19.4%    0.717   -5.1%
+ 36 mug_mw_0.857    2.660   -4.5%    4.718   -2.3%    0.307   -5.1%    0.922  -14.4%    0.727   -3.8%
+ 36 mug_mw_1      2.674   -4.0%    4.719   -2.3%    0.310   -4.2%    0.942  -12.4%    0.731   -3.3%
+```
+
+**Lecture** : plus la substance blanche est raide devant la grise (μ_g/μ_w décroît de 2 à 0,5), plus le modèle plisse
+moins : la profondeur de sillon baisse de 12 % (rapport 1) à 19 % (0,5) à SG 36, la corrélation de courbure de 4 à 8 %,
+l'écart rigide de 3 à 6 % (le modèle moins plissé est un peu plus près de l'atlas en écart RMS, plus loin en profondeur et
+en corrélation). Les écarts de profondeur de SG 33 et 36 (10 à 19 %) et de corrélation (3 à 8 %) dépassent de loin
+l'écart rigide entre exécutions (0,001 mm, soit moins de 0,1 %) ; l'écart rigide RMS (3 à 6 %) aussi. **Une valeur
+unique de μ_g/μ_w dans les trois bras de la Table 1 déplace donc les lignes de plus que le bruit d'exécution à SG 30 et
+après**, surtout en profondeur de sillon ; à SG 26 les écarts (≤ 2 %) sont de l'ordre de la variation de la chaîne.
+Ce qui n'est pas fait : la loi d'origine à μ_g/μ_w = 2.
+
+### Sensibilité au rapport μ_g/μ_w, chaîne estimée à 0,857 (E33)
+
+Chaîne estimée complète (SG 22 à 36) à μ_g/μ_w = 0,857 : `TAG=_r0857 REMODEL=out/remodel_r0857
+CFG_BASE=configs/mu_test/mu2_full_r0857.toml SELECT=loss tools/paper_chain.sh` (sorties `out/paper_r0857`, journal
+`out/sensibilite/paper_r0857.log`), terminée sans élément retourné. Table 1 estimée (`gyroxide eval`, mêmes cibles,
+`tools/sensibilite_table.py --label estimated`) face à la référence (`ref` : chaîne publiée `out/paper`, sélection
+`rigid` ; `ref_loss` : le même départ avec l'itéré de la sélection `loss`, pour que la comparaison avec la chaîne à
+0,857, en `loss`, ne mélange pas deux règles de sélection) ; chaque cellule : valeur puis écart à `ref` :
+
+```
+ SG bras            RMS              p95             corr             prof               IG
+ 26 ref           0.343   +0.0%    0.621   +0.0%    0.935   +0.0%    0.694   +0.0%    0.996   +0.0%
+ 26 ref_loss      0.343   +0.0%    0.621   +0.0%    0.935   +0.0%    0.694   +0.0%    0.996   +0.0%
+ 26 mug_mw_0.857  0.331   -3.7%    0.605   -2.7%    0.931   -0.4%    0.691   -0.4%    0.993   -0.3%
+ 28 ref           0.687   +0.0%    1.239   +0.0%    0.910   +0.0%    0.909   +0.0%    0.977   +0.0%
+ 28 ref_loss      0.687   +0.0%    1.239   +0.0%    0.910   +0.0%    0.909   +0.0%    0.977   +0.0%
+ 28 mug_mw_0.857  0.654   -4.7%    1.205   -2.7%    0.901   -1.0%    0.885   -2.5%    0.970   -0.8%
+ 30 ref           1.136   +0.0%    1.965   +0.0%    0.895   +0.0%    1.155   +0.0%    0.943   +0.0%
+ 30 ref_loss      1.136   +0.0%    1.965   +0.0%    0.895   +0.0%    1.155   +0.0%    0.943   +0.0%
+ 30 mug_mw_0.857  1.118   -1.6%    1.980   +0.8%    0.849   -5.1%    1.052   -8.9%    0.915   -3.0%
+ 33 ref           1.833   +0.0%    3.030   +0.0%    0.845   +0.0%    1.407   +0.0%    0.872   +0.0%
+ 33 ref_loss      1.838   +0.3%    3.032   +0.1%    0.849   +0.5%    1.413   +0.5%    0.874   +0.2%
+ 33 mug_mw_0.857  1.735   -5.3%    2.934   -3.2%    0.845   -0.0%    1.312   -6.8%    0.847   -2.9%
+ 36 ref           2.152   +0.0%    3.517   +0.0%    0.827   +0.0%    1.535   +0.0%    0.821   +0.0%
+ 36 ref_loss      2.155   +0.1%    3.491   -0.7%    0.854   +3.3%    1.584   +3.2%    0.834   +1.5%
+ 36 mug_mw_0.857  1.942   -9.8%    3.187   -9.4%    0.882   +6.6%    1.578   +2.8%    0.821   -0.1%
+```
+
+**Lecture.** Face au seuil de gain de la variabilité (RMS 0,1 %, p95 0,5 %, corrélation 1,5 %, profondeur 1,3 %, IG
+0,5 %), presque toutes les cellules de SG 28 à 36 sortent du bruit. À SG 36, la chaîne estimée à 0,857 est plus près de
+l'atlas (écart rigide RMS −9,8 %, p95 −9,4 %, soit 0,21 mm sur 2,15), mieux corrélée en courbure (+6,6 %, +3,2 % face à
+`ref_loss`), et sa profondeur de sillon est à +2,8 % de `ref` (−0,4 % face à `ref_loss`, dans le seuil) ; à SG 30 et 33,
+elle est en revanche **moins profonde** (−8,9 % puis −6,8 %) et moins plissée (IG −3,0 % puis −2,9 %). Le signe de
+l'effet change donc d'une semaine à l'autre, contrairement au bras mesuré où la profondeur baissait de façon régulière
+(−14 % à SG 36) : dans la chaîne estimée, la loi ajustée compense en partie le changement de matériau (hypothèse non testée : les
+coefficients se réajustent à chaque semaine pour coller à l'atlas), ce qui ne dit pas que le rapport est sans effet. Réserves : une seule chaîne par rapport (pas de répétition de la chaîne entière, dont l'étendue n'est pas
+mesurée) ; la sélection `loss` des deux côtés n'est comparée qu'à `ref_loss`, dont le départ est celui de la chaîne
+publiée et non le résultat d'une chaîne refaite ; la loi d'origine à μ_g/μ_w = 2 n'est pas faite.
+
+**Conséquence pour la Table 1 de l'article** (décision de François attendue) : les trois bras (mesuré, estimé,
+persistance) partagent aujourd'hui μ_g/μ_w = 2. Passer à 0,857 pour tous déplacerait la ligne estimée à SG 36 de −10 %
+sur l'écart rigide et de +3 à +7 % sur la corrélation, et celle du bras mesuré de −14 % sur la profondeur et de −4,5 %
+sur l'écart rigide (tableau précédent) ; l'effet sur la conclusion de l'article (estimation contre persistance) n'est pas mesuré
+ici : la persistance n'a pas été refaite à 0,857.
+
+### Table 1 à μ_g/μ_w = 0,857 : valeur de référence (E33, décision de François du 10 novembre)
+
+Décision : **μ_g/μ_w = 0,857 (loi d'origine) dans les trois bras**, les chiffres à 2 restent comme étude de sensibilité.
+Le bras « persistance » de la Table 1 (`gyroxide eval --persistence` : atlas w−1 aligné rigidement contre l'atlas w) ne
+fait intervenir aucun matériau : **il ne dépend pas de μ_g/μ_w et il n'y a rien à refaire pour lui** ; l'étape demandait
+de le refaire par `tools/full_chain.sh`, ce qui est le bras « persistance équitable » (modèle réinitialisé sur l'atlas
+w−1, E35, en attente d'une décision) et non cette ligne. Les deux autres bras à 0,857 existaient déjà (mesuré :
+`out/remodel_r0857`, estimé : `out/paper_r0857`, sélection `loss`) ; tableau complet dans
+`out/scorecard/t1_r0857/table.md` (et `.csv`, `.png`) sur la PGX. Écart rigide RMS aux sommets (mm), corrélation de
+courbure, profondeur de sillon du modèle (mm) ; la profondeur de l'atlas de la semaine est de 0,75 / 1,03 / 1,41 / 2,02 / 2,36 mm à
+SG 26 / 28 / 30 / 33 / 36 (`out/scorecard/t1/estimated_<SG>.json`) :
+
+| SG | persistance | estimée, 0,857 | estimée, 2 | mesurée, 0,857 | mesurée, 2 |
+|---|---|---|---|---|---|
+| 26 | 1,01 / 0,976 / 0,67 | 0,33 / 0,931 / 0,69 | 0,34 / 0,935 / 0,69 | 0,51 / 0,836 / 0,64 | 0,52 / 0,837 / 0,64 |
+| 28 | 1,00 / 0,962 / 0,88 | 0,65 / 0,901 / 0,89 | 0,69 / 0,910 / 0,91 | 1,15 / 0,653 / 0,72 | 1,19 / 0,657 / 0,74 |
+| 30 | 1,06 / 0,961 / 1,19 | 1,12 / 0,849 / 1,05 | 1,14 / 0,895 / 1,15 | 1,80 / 0,484 / 0,78 | 1,87 / 0,493 / 0,83 |
+| 33 | 0,82 / 0,964 / 1,85 | 1,74 / 0,845 / 1,31 | 1,83 / 0,845 / 1,41 | 2,41 / 0,354 / 0,87 | 2,53 / 0,369 / 0,99 |
+| 36 | 0,42 / 0,986 / 2,27 | 1,94 / 0,882 / 1,58 | 2,15 / 0,827 / 1,53 | 2,66 / 0,307 / 0,92 | 2,78 / 0,323 / 1,08 |
+
+Les « estimée, 2 » sont la référence du 9 novembre (chaîne publiée, sélection `rigid`) ; l'écart des deux sélections à SG 36
+est donné plus haut. **Conclusion estimation contre persistance à 0,857** : elle ne change pas par rapport à 2. Sur
+l'écart rigide, l'estimation bat la persistance à SG 26 et 28 (0,33 contre 1,01 ; 0,65 contre 1,00), est à égalité
+à SG 30 (1,12 contre 1,06, 1,14 à 2) et la persistance gagne à SG 33 et 36 (0,82 et 0,42 contre 1,74 et 1,94) ; sur la
+corrélation de courbure la persistance gagne à toutes les semaines (0,96 à 0,99 contre 0,85 à 0,93). Le changement de
+rapport déplace l'estimation de moins de 10 % (écart rigide) et ne change le classement à aucune semaine. La persistance
+simple prédit une semaine, l'estimation est une chaîne depuis SG 21 : la comparaison à égalité d'information est celle de
+la persistance équitable (E35). Seuil de variabilité d'E33 (écart rigide 0,1 %, corrélation 1,5 %, profondeur 1,3 %) :
+presque tous les écarts entre 0,857 et 2 le dépassent, surtout à SG 36 (−9,8 % sur l'écart rigide).
+
+### Persistance équitable : état de référence sans contrainte (E35, porte, 10 novembre)
+
+**Ce qu'on veut.** Le bras « modèle réinitialisé sur l'atlas w−1 » : la géométrie de l'atlas à la semaine w−1 est l'état
+de référence sans contrainte (le modèle ne sait pas d'où elle vient), on lui applique une semaine de croissance
+(mesurée de w−1 à w, puis estimée) et on compare à l'atlas w ; il se lit face à la persistance simple (atlas w−1 comme
+prédiction de l'atlas w), à égalité d'information. Il faut pour cela un maillage tétraédrique dont la surface est celle
+de l'atlas w−1 (pial et substance blanche, mêmes 32 492 sommets que SG 21, correspondance sommet à sommet : les
+fichiers `fetal.week<w>.left.{pial,wm}.surf.vtk`), des tables nodales (a, H, cœur) pour la semaine w, et un état qui
+n'est pas contraint (sans contrainte = les contraintes élastiques sont nulles dans cet état).
+
+**Ce qui est commun aux deux options.** Pour chaque w−1 de 25 à 35 : surface pial = atlas w−1 ; surface blanche =
+`wm` de w−1 ; tables de la semaine : a(w) = croissance mesurée de la surface de w−1 à w (aire locale), H(w) = distance
+pial–blanc de l'atlas w, comme `tools/atlas_nodal_tables.py` mais relatives à w−1 et non à SG 21 ; la chaîne s'arrête
+après une semaine (un seul pas de croissance, pas de report de correction) ; mesure par `gyroxide eval` (écart rigide,
+corrélation, profondeur), SG 26 à 36, face à la persistance du même protocole.
+
+**Option A : maillage de SG 21 déplacé.** Les sommets de surface du maillage de référence (115 778 nœuds,
+610 828 tétraèdres) prennent les positions de l'atlas w−1 ; les nœuds intérieurs suivent par extension harmonique du
+déplacement (outil d'`atlas_core_tensors.py`, déjà employé). Cœur : le tenseur de la semaine w−1 → w mesuré sur les
+surfaces blanches, étendu de même. + Pas de remaillage, noeuds et tétraèdres identiques d'une semaine à l'autre,
+tables transportées sans interpolation, quelques minutes de préparation par semaine. − Les tétraèdres sont ceux de
+SG 21 déformés jusqu'à SG 35 : l'extension harmonique ne garantit aucun tétraèdre non retourné, et les tétraèdres
+fortement déformés portent des contraintes élastiques initiales (déformation non mesurée ici) ; il faudrait compter les éléments retournés
+et relâcher l'état (`--relax0`) avant de mesurer, ce qui revient à imposer une contrainte (le « sans contrainte » n'est
+alors vrai qu'au sens du maillage).
+
+**Option B : remaillage par semaine.** Un maillage TetGen (`gyroxide mesh`) par semaine w−1, depuis les surfaces pial et
+blanche de l'atlas, de même résolution cible (environ 610 000 tétraèdres) ; tables a, H et cœur interpolées sur ce
+maillage depuis les sommets de surface (même correspondance), nœuds intérieurs par plus proche sommet de surface comme
+`adjoint_prep.py`. + L'état de référence est exactement sans contrainte (X0 est le maillage) ; les tétraèdres sont
+sains. − Onze maillages à produire et à valider (TetGen, environ 20 à 40 min chacun, non mesuré ici), des tables
+interpolées plutôt que transportées, un maillage différent d'une semaine à l'autre : le bras ne se compare plus
+nœud à nœud au reste de la chaîne (la comparaison à l'atlas, elle, est sur les mêmes sommets de surface).
+
+**Recommandation : B**, parce que « sans contrainte » est la définition de l'étape et que A la contredit au premier
+élément retourné ; A reste utilisable comme vérification rapide sur une ou deux semaines (SG 26 et 30) pour mesurer
+l'écart entre les deux constructions. Cœur dans les deux cas : le tenseur mesuré de la semaine (cohérent avec la chaîne
+mesurée) ; un cœur neutre (U = I) est une troisième variante possible mais ôte au modèle l'information de la poussée
+du cœur, que la persistance simple n'a pas non plus : à trancher si François veut le bras le plus « pauvre ».
+Coût attendu après décision : B, environ une demi-journée de maillage et de préparation (non mesurée), puis une
+semaine de croissance par w (de 7 min à 5 h selon la semaine, comme les semaines de la chaîne estimée), la chaîne
+estimée à un seul pas, à refaire par rapport au seuil de gain d'E33 (RMS 0,1 %, p95 0,5 %, corrélation 1,5 %, profondeur
+1,3 %).
+
+**Question pour François** (dans le fichier de l'étape E35) : option A, B (recommandée), ou A puis B ; cœur mesuré
+(recommandé) ou neutre.
+
+### Reste à faire pour P02
+
+- Tâche 3 (rapport μ_g/μ_w) : faite (bras mesuré à 0,5 / 0,857 / 1 ; chaîne estimée à 0,857 ; variabilité de SG 32 → 33).
+  Reste la décision sur la valeur unique du rapport dans les trois bras (voir ci-dessus).
+- Tâche 4 : maillage SG 21 de l'hémisphère droit et refaire la chaîne et la Table 1.
+- Tâche 5 : bras de persistance équitable (mode de `tools/full_chain.sh`, SG 26 à 36).
+
+## Identifiabilité et incertitude (P04, E11, première tranche : vérité synthétique à SG 29)
+
+**Protocole** (`tools/synthetic_truth.py`, sorties `out/E11/syn1/`) : vérité = a par sommet, c et k de la loi de `fit29_lbm`
+plus une perturbation lisse connue (30 % de l'écart type, S²⁰⁰ et S³⁰) ; équilibre de la vérité (`adjoint_week --stress`,
+|F| 4,1e-3 → 9,5e-6) ; cible lissée à la rugosité de l'atlas (arête 20,7 µm ; le modèle donne 18,1 µm sans lissage, donc
+k = 0) ; inversion depuis la croissance mesurée (état de départ `ckpt_w29_from_lbm29`), deux fois : `inv_law` (a + loi
+c, k, protocole habituel) et `inv_free` (a, c, k libres par sommet) ; erreur de récupération par bande de modes de
+Laplace-Beltrami (900 modes, jusqu'à 6,1 mm).
+
+**Résultat : l'inversion ne descend pas, dans les deux cas, dès la première itération.** Perte de départ 1,022e1
+(RMS absolu 1,08 mm) ; pas de recherche linéaire 1 à 1/32 refusés (perte 1,0489e1 à pas 1, puis non-décroissance) alors
+que la décroissance attendue est de 2,3e-2 (`inv_law`) et 2,6e-1 (`inv_free`) ; aucun pas accepté : la sortie est le
+point de départ, les coefficients de loi sont nuls, et **l'erreur de récupération vaut 1,00 dans toutes les bandes et pour
+tous les champs (corrélation 0, rapport 0)**. Ce n'est donc pas une mesure d'identifiabilité : la direction de descente
+n'en est pas une, ce que la perte seule ne permet pas d'attribuer. Candidats, non départagés ici : l'adjoint des champs
+par sommet trop faible de 5 à 36 % (V2, enquête V3), le non-déterminisme du contact (P03), la raideur de la perte à
+niveau lissé k = 10.
+**Non fait** : tâche 2 (sensibilités et Sobol : l'exemple `adjoint_week` n'a pas de sortie de sensibilité aux scalaires
+μ_w/μ_g, K, H, β ; à écrire), tâche 3 (attend V3).
+
+### Pourquoi l'inversion synthétique ne descendait pas, et sensibilités aux scalaires (E46, 12 novembre)
+
+Départ synthétique de SG 29 (cible de `out/E11/syn1/prep`, croissance mesurée comme point de départ, hémisphère gauche, maillage 610 k, GPU f32) ;
+`adjoint_week --check` avec `CHECK_HS` (V4 : pas, différence finie centrée de la perte contre l'adjoint, direction −g normalisée à 0,01 h de variation
+maximale) ; `out/E46/*.log` sur la PGX.
+
+**Cause de la non-descente : l'état de départ n'est pas un équilibre (V4), ni l'adjoint, ni le contact, ni la raideur de la perte.** Sans correction,
+l'itération de Newton cale au départ (|F| = 5,4e-5, tolérance 1e-5, aucun nœud sur le plan médian au lieu de 19 à l'équilibre) et la perte de départ vaut
+10,2205 alors que celle de l'équilibre convergé vaut 10,3821 : la perte **le long de −g est au-dessus de celle du départ de 0,28 pour h = 0,05, 0,25 pour
+h = 0,156, 0,22 pour h = 0,31, 0,14 pour h = 0,6** (E11 : +0,27 au premier pas), alors que la pente de l'adjoint annonce une baisse. Aucun pas de la recherche
+linéaire ne peut être accepté. Avec `--newton-kick 5` (V4), le départ est convergé (19 nœuds sur le plan, |F| = 9,9e-6) et la perte baisse le long de −g :
+
+| h (pas de la recherche linéaire à h = 5, 2,5, 1,25, 0,62, 0,31, 0,16) | 0,156 | 0,3125 | 0,625 | 1,25 | 2,5 | 5 |
+|---|---|---|---|---|---|---|
+| champs libres (a, c, k), variation de la perte | −0,030 | −0,066 | −0,145 | −0,302 | −0,618 | −1,238 |
+| variation annoncée par l'adjoint (pente × h) | −0,036 | −0,073 | −0,146 | −0,292 | −0,583 | −1,166 |
+| rapport différence finie centrée / adjoint | 1,000 | 1,084 | 1,086 | 1,086 | 1,108 | 1,123 |
+| loi (a + c, k) , variation de la perte | +0,003 | −0,000 | −0,007 | −0,022 | −0,051 | −0,115 |
+| rapport différence finie centrée / adjoint | 1,011 | 1,004 | 1,002 | 1,004 | 1,122 | 1,122 |
+
+Contrôles (champs libres, mêmes pas) : plan médian et contact coupés (`cfg_nc_nomid`) : base 10,3859, rapport 1,000 / 1,001 / 1,002 à h = 0,05 / 0,156 / 0,31, 1,086 à 0,62 ;
+contact coupé, plan médian gardé : base 10,3825, 1,001 / 1,000 / 1,083 : **le contact et le plan médian n'y changent rien une fois l'état convergé**. L'adjoint
+(champs libres) est à 0,1 % de la différence finie jusqu'à h = 0,156 ; pour la loi il est à 1 % (pas jusqu'à 1,25, h = 0,05 : bruit, voir ci-dessous).
+**Bruit de convergence** : le Newton s'arrête à |F| ≈ 1e-5 ; la perte au point de départ est celle d'un état à ce résidu, et les perturbations en voient un
+autre : saut de +0,0067 (0,07 %) entre le départ et ±h pour la loi, dont la pente est petite (−2,3e-2 par unité de h) : la recherche linéaire de la loi, aux
+petits pas, peut encore refuser un pas dont la baisse annoncée est de l'ordre de ce bruit (0,004 au pas 1/32). Non testé : `--force-tol` plus petit.
+
+**Sensibilités locales aux scalaires** (`adjoint_week --sensitivity`, tâche 2) : dL/d ln p au départ (perte 10,3821), par l'adjoint (λ · ∂F/∂p, ∂F/∂p par
+différence centrée de la force à x fixé, linéaire en μ et en K donc sans erreur de pas) contre la différence finie de la perte à l'équilibre recalculé :
+
+| scalaire | dL/d ln p (adjoint) | différence finie (pas relatif 2 % ; 5 %) | rapport |
+|---|---|---|---|
+| μ_w/μ_g (1,167) | +1,601 | +1,592 ; +1,593 | 0,994 ; 0,995 |
+| K (5) | −1,223 | −1,218 ; −1,227 | 0,997 ; 1,003 |
+| H, échelle de l'épaississement (c uniforme : H → H exp δ) | −3,042 | −2,994 (δ = 5e-4) ; −3,050 (1e-3) ; −1,755 (3e-3) | 0,984 ; 1,003 ; 0,577 |
+
+(contact coupé : mêmes valeurs à 0,1 %). La perte baisse quand H augmente ou K augmente, et monte avec μ_w/μ_g ; en variation relative, **H pèse environ 2 fois
+plus que μ_w/μ_g et 2,5 fois plus que K**. La réponse à H n'est linéaire que sur δ < 2e-3 (le rapport tombe à 0,58 à δ = 3e-3, 0,79 à 0,01 et 0,72 à 0,03 dans un premier essai : coude de la
+perte) : les sensibilités locales à H ne s'extrapolent pas. Sous `--newton-kick 5` (nécessaire : sans lui l'état calé fausse l'adjoint, V4).
+β (poids de la régularisation des arêtes) n'agit sur la perte que par l'écart des champs à leur départ : sa sensibilité est exactement zéro à ce départ
+(champs nuls) ; elle se calcule au point ajusté (dL/dβ = ½ Σ arêtes (Δ(θ − θ0))²), qui n'existe pas encore ici (l'inversion de E11 ne descendait pas).
+
+**Sobol sur trois scalaires** (`tools/sobol_scalars.py`, `adjoint_week --eval-points`, `out/E46/sobol/`) : plan de Saltelli N = 128 (640 équilibres, `--newton-kick 5`,
+équilibre recalculé à chaque point depuis celui du départ), facteurs μ_w/μ_g dans 1,167 ± 30 %, K dans 5 ± 30 %, H par δ de c dans ±0,15 (H entre exp(−0,15) et
+exp(0,15)) ; **sur l'hémisphère de SG 29, pas sur `data/slab_cs`** (absent de cette machine, sa région n'est pas reconstructible) ; β exclu (sensibilité nulle au
+départ, voir plus haut). 606 équilibres sur 640 ont convergé (résidu < 1e-3) ; les 34 qui n'ont pas convergé sont à grand δ de c (75 % de convergence pour δ > 0,09,
+100 % sous 0,03) et à grand K (88 % au-dessus de 5,5) : le plan perd 25 lignes sur 128 et l'estimation s'appuie sur 103 lignes (les points écartés sont des
+épaississements forts : le résultat vaut pour la zone où l'équilibre se calcule).
+Perte moyenne 11,27, écart type 0,37 (de 9,18 à 12,18).
+
+| facteur | S1 (Saltelli, IC 95 % bootstrap) | ST (Jansen) | part de variance, régression linéaire (606 points) |
+|---|---|---|---|
+| μ_w/μ_g | 0,45 [0,19 ; 0,75] | 0,57 [0,45 ; 0,75] | 61 % (pente +0,47 par demi-largeur) |
+| K | 0,25 [0,04 ; 0,51] | 0,41 [0,32 ; 0,50] | 35 % (−0,36) |
+| H (δ de c) | −0,04 [−0,14 ; 0,06] | 0,11 [0,03 ; 0,21] | 0 % (−0,03) |
+
+Une régression linéaire à trois facteurs explique 93 % de la variance de la perte (95 % avec les termes quadratiques) : sur ces amplitudes **la perte à l'équilibre
+est presque additive en μ_w/μ_g et K, et ne dépend pas de H** (perte moyenne par tranche de δ : 11,24 ; 11,25 ; 11,29 ; 11,22 ; 11,32, soit ±0,05 sur un écart type
+de 0,37). Cela ne contredit pas la sensibilité locale à H (−3,04 par unité de ln H, la plus forte des trois) : celle-ci n'est linéaire que sur δ < 2e-3 (coude
+de la perte, rapports 0,58 à 3e-3 puis 0,72 à 0,03), et sur ±0,15 l'effet moyen disparaît. Lecture pour P04 : sur la perte seule, μ_w/μ_g et K se partagent la
+variance (et sont donc identifiables à partir d'elle, avec K moins bien) et l'échelle de H est invisible. Réserves : la somme des S1 (0,66) est sous la part linéaire (0,96) : écart non expliqué (les 103 lignes retenues ne sont pas un tirage uniforme, les
+épaississements forts en sont absents, et l'intervalle de chaque S1 est large) ; l'indice total de H (0,11) mêle interactions et bruit de
+convergence (|F| ≈ 1e-5, voir plus haut : 0,007 sur la perte, soit 3e-4 de la variance, trop petit pour l'expliquer seul : non départagé) ; le critère
+sondé est la perte à un seul niveau lissé (k = 10), pas l'erreur par bande des plis.
+**Correctif de l'outil** : le premier calcul de S1 n'était pas centré (la moyenne de la perte, 11,3, est trente fois son écart type : S1 sortait à +1,04 et +1,06,
+intervalles de ±5) ; centré, avec un test de décalage (`test_decalage`, Ishigami + 100).
+
+
+### Vérité synthétique de SG 29, refaite avec `--newton-kick 5` (E11, 15 novembre)
+
+Même vérité, même cible et même départ que ci-dessus (`out/E11/syn1`), avec l'état de départ convergé (V4 : `--newton-kick 5`, fusionné dans la branche à `5be9133`) ;
+sorties dans `out/E11/syn2/` (PGX). **Contrôle du gradient au départ** (`CHECK_HS=0,05 ; 0,25`, champs libres) : différence finie centrée −0,2335 contre adjoint −0,2333, rapport
+**1,0009 (h = 0,05) et 1,0016 (h = 0,25)**. **L'inversion descend, dans les deux cas.**
+
+| | perte de forme | RMS absolu (k = 0) | itérations |
+|---|---|---|---|
+| départ | 10,38 | 1,176 mm | — |
+| `inv_law` (a + loi c, k) | 3,51 (arrêt à 60 itérations, la perte baissait encore de 0,11 par itération) | 0,653 mm | 60 |
+| `inv_free` (a, c, k libres par sommet) | 0,23 (13 pas refusés par la recherche linéaire avant l'arrêt) | 0,154 mm | 48 |
+
+Aucun élément retourné à l'équilibre ajusté. Erreur de récupération par bande de modes de Laplace-Beltrami (corrélation avec la vérité ; rapport = norme récupérée / norme vraie ;
+erreur relative), 900 modes jusqu'à 6,1 mm (`tools/synthetic_truth.py analyse`) :
+
+| champ | bande | `inv_law` corr / rapport / erreur | `inv_free` corr / rapport / erreur |
+|---|---|---|---|
+| a | lobes > 40 mm | 0,06 / 1,84 / 2,04 | −0,21 / 2,54 / 2,92 |
+| a | primaires 15–40 mm | 0,43 / 0,80 / 0,97 | 0,00 / 1,49 / 1,80 |
+| a | secondaires 6–15 mm | 0,67 / 0,61 / 0,75 | 0,56 / 1,19 / 1,04 |
+| c | lobes > 40 mm | 0,98 / 0,20 / 0,81 | 0,95 / 0,19 / 0,82 |
+| c | primaires | 0,95 / 0,20 / 0,81 | 0,91 / 0,25 / 0,78 |
+| c | secondaires | 0,96 / 0,25 / 0,77 | 0,90 / 0,41 / 0,65 |
+| k | lobes > 40 mm | 0,90 / 0,61 / 0,53 | 0,96 / 0,73 / 0,36 |
+| k | primaires | 0,94 / 0,48 / 0,57 | 0,91 / 0,60 / 0,52 |
+| k | secondaires | 0,93 / 0,45 / 0,60 | 0,82 / 0,83 / 0,57 |
+| c + k | lobes / primaires / secondaires | 0,80 / 0,94 / 0,98 ; rapport 0,30 | 0,92 / 0,95 / 0,92 ; rapport 0,40–0,51 |
+
+Lecture. (1) **Le motif de c et de k est retrouvé à toutes les échelles (corrélation 0,8 à 0,98) mais pas leur amplitude** : c n'est récupéré qu'à 19–41 % de la norme vraie
+(erreur relative 0,65–0,82), k à 45–83 %. La surface s'ajuste pourtant à 0,15 mm (`inv_free`) : une partie de l'écart se recopie dans un autre champ. (2) **a n'est pas
+identifié** : corrélation de −0,21 à 0,67, et inférieure à 0,1 aux grandes échelles (lobes, plis primaires) ; l'erreur relative dépasse 0,75 partout, avec un rapport
+supérieur à 1 pour les champs libres (a absorbe ce que c et k ne rendent pas : compensation entre champs, déjà vue sur les régions, conditionnement 22–29). (3) Les
+champs libres ajustent mieux la surface que la loi (perte 0,23 contre 3,5, mais avec 3 × 32 492 degrés de liberté contre 46 coefficients, et une loi arrêtée par le nombre d'itérations) sans mieux
+récupérer c ni k aux grandes échelles : l'ajustement de la surface n'implique pas la récupération des champs. (4) Limites : un seul tirage de la perturbation (30 % de l'écart
+type) ; `inv_law` non convergée ; départ à la croissance mesurée (pas à zéro) ; β = 1e-4 et bande ±50 inchangés (la réduction d'amplitude de c peut venir en partie de β : non testé). **Non fait : tâche 3
+(Laplace)** : elle exige des produits hessien-vecteur de la perte par rapport à θ (aucune sortie de ce genre dans `adjoint_week` : le `--lanczos` existant porte sur la raideur K, pas sur la hessienne de l'inversion) ;
+voir la question de l'étape.
+
+### Essai β = 1e-5 sur `inv_free` (E11, 18 novembre)
+
+Décision du 17 novembre : refaire `inv_free` de la section précédente, à l'identique (même vérité, cible, départ, `--newton-kick 5`), avec β = 1e-5 au lieu de 1e-4, pour voir si l'amplitude
+de c remonte. Sorties dans `out/E11/syn3/` (PGX), calcul de 1 h 18 après compilation.
+
+| | β = 1e-4 (`syn2`) | β = 1e-5 (`syn3`) |
+|---|---|---|
+| perte de forme finale | 0,23 | 0,45 |
+| RMS absolu (k = 0) | 0,154 mm | 0,191 mm |
+| itérations | 48 | 33 (« no decrease », 6 pas refusés) |
+
+Récupération (rapport des normes récupérée / vraie ; corrélation) :
+
+| champ | bande | `syn2` rapport / corr | `syn3` rapport / corr |
+|---|---|---|---|
+| c | lobes > 40 mm | 0,19 / 0,95 | 0,15 / 0,94 |
+| c | primaires 15–40 mm | 0,25 / 0,91 | 0,21 / 0,90 |
+| c | secondaires 6–15 mm | 0,41 / 0,90 | 0,36 / 0,89 |
+| k | lobes | 0,73 / 0,96 | 0,59 / 0,97 |
+| k | primaires | 0,60 / 0,91 | 0,52 / 0,88 |
+| k | secondaires | 0,78 / 0,82 | 0,78 / 0,82 |
+
+Lecture. **Diminuer β ne fait pas remonter l'amplitude de c** : elle baisse (rapport de 0,19–0,41 à 0,15–0,36), la corrélation reste à 0,89–0,94, et l'inversion s'arrête plus tôt
+avec une perte deux fois plus grande (la recherche linéaire échoue à l'itération 34 : pas accepté de 1 à 1/32 tous refusés, alors que la décroissance attendue est de 7,7e-2). La
+réduction d'amplitude de c n'est donc pas due à β, du moins dans cet intervalle ; elle vient de l'identifiabilité (la surface s'ajuste en recopiant l'écart dans d'autres champs, voir
+a). **Reproductibilité non mesurée** (un seul passage par réglage, pas de répétition de `syn2` ; le non-déterminisme du contact, P03, pourrait faire varier les chiffres) : l'écart de perte
+(×2) et le sens de l'écart d'amplitude vont dans le même sens que « β plus petit n'aide pas », mais les écarts de rapport (0,03 à 0,14) ne sont pas à interpréter comme un effet mesuré. **Point de
+départ retenu pour E56 (Laplace) : `syn2`** (meilleure perte, 0,23 contre 0,45).
+
+### Laplace : produits hessien-vecteur par différences de gradients adjoints, test de symétrie (E56, 18 novembre)
+
+Outil : `adjoint_week --hessvec test|blocks|within|lanczos` (gyroxide@0d012a4). H_m v = [g(θ + s v) − g(θ − s v)] / 2s − β L v, avec g le gradient adjoint (perte de données + régularisation), βL la
+hessienne exacte de la régularisation (Laplacien du graphe, par bloc), s = ε / max|v| (ε = plus grand changement d'un paramètre). Deux équilibres et deux adjoints par produit :
+**70 s** sur la PGX au repos (230 à 950 s quand trois calculs se partagent la machine). Point : `syn2` de E11 (β = 1e-4, perte 0,23 contre 0,45 pour `syn3`), champs libres (a, c, k), même
+normalisation des niveaux que l'inversion (`--level-norm`, perte de départ 6,0987e-4 et 6,3563e-4 ; sans elle, `--theta-init` renormalise au point ajusté et change la fonction). Vecteurs : bruit
+blanc lissé par S²⁰, normé à max = 1 par bloc, graine fixe.
+
+**Reproductibilité du point de base** : quatre rechargements du même θ donnent une perte de 0,2103, 0,2099, 0,2100 et 0,2222 (tolérances serrées) contre 0,2304 à la fin de `inv_free` :
+l'équilibre n'est pas reproduit à mieux que 3 à 8 % près sur la perte, d'un lancement à l'autre (|F| de 1e-5 à 3e-5).
+
+**Test de symétrie, vecteurs aléatoires pleins (critère : 5 %)** — `|wᵀHu − uᵀHw| / max` :
+
+| réglage | paire 0 | paire 1 | paire 2 |
+|---|---|---|---|
+| ε = 1e-3 (tolérances de l'inversion) | 0,23 | **1,95** (−5,05 contre +5,32) | 0,42 |
+| ε = 4e-3 | 0,27 (8,39 contre 11,51) | 0,27 (−4,11 contre −3,00) | — |
+| ε = 4e-3, CG 3000 à 1e-6, Newton 1e-7 / 1e-6 | 0,16 (9,20 contre 11,00) | — | — |
+
+**Indépendance en ε** (|H u(ε₁) − H u(ε₂)| / |H u(ε₁)| ; écart du quotient de Rayleigh uᵀHu) : 1e-3 contre 4e-3 : 0,17 (Rayleigh 4,3 %) ; 4e-3 contre 1,6e-2 : **3,9** (Rayleigh 48 %), et 2,5
+(37 %) avec les tolérances serrées. Aucun ε ne tient les deux critères : à 1e-3 les termes croisés sont du bruit (signes opposés), à 4e-3 ils ont le bon signe mais restent asymétriques de 16 à 27 %,
+à 1,6e-2 la réponse n'est plus linéaire (le tirage de contact change : 10 853 contre 10 830 paires de contact en θ ± s à ε = 4e-3, 48 nœuds de plan médian des deux côtés).
+Serrer les tolérances de l'équilibre et de l'adjoint ramène l'asymétrie de 27 à 16 %, pas à 5 %.
+
+**Où est l'asymétrie** (ε = 4e-3, tolérances de l'inversion ; vecteurs portés par un seul bloc) :
+
+| couple | uᵢᵀ H uⱼ contre uⱼᵀ H uᵢ | écart |
+|---|---|---|
+| (c, c) | −1,296 contre −1,331 | **2,6 %** |
+| (k, k) | 2,122 contre 2,188 | **3,0 %** |
+| (c, k) | −0,530 contre −0,506 | **4,6 %** |
+| (a, k) | 1,759 contre 1,734 | **1,4 %** |
+| (a, a) | 1,461 contre 1,745 | 16 % |
+| (a, c) | −0,490 contre −0,166 | **66 %** |
+
+Les blocs c et k, seuls ou couplés, tiennent la symétrie à 5 % ; **l'asymétrie vient du bloc a** (hessienne a–a à 16 %, couplage a–c à 66 %, mais a–k à 1,4 %). Les termes diagonaux valent 27 à 53
+(uᵀHu), les termes croisés 0,2 à 2 : l'asymétrie de a–c (0,3) est de l'ordre de 1 % de la diagonale. La cause n'est pas établie ; pistes : le gradient adjoint de a (`vjp_growth` à travers la croissance
+du manteau et l'épaisseur multiplicative `--thick-mult`), les changements de paires de contact entre θ + s v et θ − s v, ou le bruit de l'équilibre (3 à 8 %).
+
+Conclusion de la tâche 3 à ce stade : **le test de symétrie à 5 % n'est pas tenu** pour la hessienne complète (a, c, k) ; Lanczos n'a pas été lancé (consigne : arrêt à ce point). `tools/laplace_posterior.py`
+(écart type a posteriori par bande, formule de Woodbury avec le Laplacien β pour a priori, étalonnage du bruit sur le résidu) est écrit mais **non validé** (un essai sur des données factices n'a pas fini en 30 min : factorisation
+et résolutions creuses lentes sous charge ; non relancé).
+
+#### Hessienne conditionnelle (c, k), a figé : test de symétrie (E56, 18 novembre)
+
+`--hv-blocks 1,2` (hessienne P H P, a figé) ; point `syn2`, ε = 4e-3, trois paires de vecteurs aléatoires dans l'espace (c, k)
+(`out/E56/ck_test/`, 106 à 240 s par produit sur la machine chargée). Le critère de l'étape est la différence relative des deux
+produits scalaires ; il est **non tenu**, et **l'indépendance en ε** ne l'est pas non plus :
+
+| paire | wᵀH u | uᵀH w | différence relative | différence absolue / (‖w‖ ‖H u‖) |
+|---|---|---|---|---|
+| 0 | 5,95 | 6,95 | 14,4 % | 0,10 % |
+| 1 | −0,092 | −0,252 | 63 % | 0,05 % |
+| 2 | −3,65 | −3,87 | 5,9 % | 0,02 % |
+
+Indépendance en ε (paire 0, ε = 4e-3 contre 8e-3) : écart de H u 9,3 % (cible 5 %), quotient de Rayleigh uᵀH u 1,4 %. Le critère
+« différence relative des produits scalaires » est mal conditionné pour des vecteurs aléatoires : ‖H u‖ vaut 5 à 16 pour
+‖u‖ ≈ 65, mais wᵀH u est presque nul (annulations), si bien que 0,16 à 1,0 d'asymétrie absolue paraît énorme alors qu'elle vaut
+0,02 à 0,26 % de ‖w‖ ‖H u‖. Ce n'est pas démontré suffisant : l'erreur de H u elle-même (9,3 % entre deux ε) est du même ordre que
+les directions à faible valeur propre, que Lanczos et l'incertitude lisent justement. Lanczos n'a pas été lancé (consigne).
+
+#### Test de symétrie normalisé (c, k), a figé : non tenu (E56, 19 novembre)
+
+**Critère changé après coup, par décision de François (18 novembre, 23 h 01 UTC)** : la symétrie ne se juge plus sur les produits
+scalaires wᵀH u et uᵀH w de vecteurs aléatoires (mal conditionnés : presque nuls, voir l'essai précédent, 14,4 % / 63 % / 5,9 %),
+mais sur w = H u : ‖H u‖² = wᵀH u contre uᵀH(H u), à 5 %, et sur l'indépendance en ε de H u (ε = 4e-3 contre 8e-3), à 5 %.
+`adjoint_week --hessvec ntest` (gyroxide@13ea669) ; point `syn2`, blocs c et k libres, a figé, trois vecteurs aléatoires u ;
+sorties `out/E56/ck_ntest/` (`hv_ntest.json`, `hv_ntest.log`), 115 à 341 s par produit sur la machine chargée.
+
+| paire | ‖H u‖² | uᵀH(H u) | écart relatif | pas s du produit H w |
+|---|---|---|---|---|
+| 0 | 212,3 | 808,9 | **73,8 %** | 1,03e-3 |
+| 1 | 33,05 | 30,75 | **7,0 %** | 4,65e-3 |
+| 2 | 27,77 | 27,33 | 1,6 % | 3,45e-3 |
+
+Indépendance en ε (paire 0 seulement, ε = 4e-3 contre 8e-3) : écart de H u **7,6 %** (cible 5 %). Les deux autres paires n'ont pas
+eu la mesure en ε 8e-3 (le script s'arrête au premier test pour la paire 0 seulement).
+
+**Verdict : non tenu.** Seule la paire 2 passe. La paire 0 est très loin (74 %), la paire 1 à 7 %, et l'indépendance en ε à 7,6 %.
+Le pas relatif s du second produit (plus petit quand ‖H u‖ est grand ; règle exacte du code non relue ici) est le plus petit pour la paire 0 (1,03e-3),
+ce qui amplifie le bruit de l'équilibre (|F| ≈ 1e-5, 45 à 52 nœuds sur le plan médian, 10 800 à 10 900 paires de contact qui
+changent d'un équilibre à l'autre) ; mais les paires 1 et 2 (s de 3,5e-3 à 4,7e-3) ne se classent pas selon s (7,0 % pour s = 4,65e-3, 1,6 % pour
+s = 3,45e-3) : le seul chiffre ne permet pas de conclure à une règle sur s. Pas de Lanczos (décision de François : « s'il n'est pas tenu :
+decision de nouveau, sans Lanczos »). `tools/laplace_posterior.py` reste validé seulement sur le cas connu 8 × 8 ; l'écart type par sommet, le rapport
+écart type / variation par échelle et la comparaison c contre k ne sont pas faits.
+
+**Ce que ce résultat ne dit pas** : a reste non identifié (E11) et la hessienne conditionnelle (a figé) sous-estime l'incertitude réelle
+de c et k, quelle que soit la qualité de H ; ni que Lanczos serait inutilisable (le quotient de Rayleigh uᵀH u s'est montré stable à
+1,4 % entre ε = 4e-3 et 8e-3 : les grandes valeurs propres, qui portent la mise à jour de rang faible de la formule de Woodbury, sont
+mieux connues que le bruit de H u ne le laisse craindre ; les petites, qui fixent l'incertitude des directions mal contraintes, sont celles que le
+bruit abîme).
+
+#### Lanczos tel quel, valeurs de Ritz : non stables, P04 close sans Laplace (E56, 3 et 4 décembre)
+
+**Décision de François (19 novembre)** : Lanczos tel quel, lu avec réserve ; contrôle : stabilité des valeurs de Ritz entre 40 et
+80 pas et entre deux ε ; si elles tiennent, écart type par sommet de c et k ; sinon P04 close sans Laplace, sans nouvelle
+question. Calcul (PGX, `~/scratch/v3/e56lz.sh`, 3 décembre 14 h 21 → 22 h 14 UTC, environ 4 min 20 s par produit, GPU partagé
+avec medoxide) : Lanczos à réorthogonalisation complète sur (c, k), a figé, point `syn2`, ε = 4e-3, 80 pas
+(`out/E56/ck_lanczos/`) ; puis 40 pas à ε = 8e-3, même vecteur de départ (`out/E56/ck_lanczos_e8/`). Valeurs de Ritz : valeurs
+propres de la tridiagonale (`lanczos_{alpha,beta}.npy`) tronquée à 40 ou 80 pas.
+
+| rang | ε = 4e-3, 80 pas | ε = 4e-3, 40 pas | ε = 8e-3, 40 pas | 40 contre 80 pas | 4e-3 contre 8e-3 |
+|---|---|---|---|---|---|
+| 1 | 92,81 | 92,81 | 28,35 | 0,0 % | **69,5 %** |
+| 2 | 4,183 | 4,183 | 4,423 | 0,0 % | 5,7 % |
+| 3 | 2,547 | 2,547 | 3,760 | 0,0 % | **47,6 %** |
+| 4 | 2,260 | 2,260 | 2,365 | 0,0 % | 4,6 % |
+| 5 | 1,873 | 1,873 | 1,936 | 0,0 % | 3,3 % |
+| 6 à 15 | 1,77 à 0,76 | idem (rang 15 : 3,6 %) | 1,79 à 0,77 | ≤ 3,6 % | 0,5 à 10,2 % |
+| plus petite | **−6,82** | −6,82 | −1,45 | | |
+
+- **Entre 40 et 80 pas** : les quinze plus grandes valeurs de Ritz ont convergé (écart nul jusqu'au rang 14, 3,6 % au rang 15) ;
+  Lanczos lui-même n'est pas en cause.
+- **Entre ε = 4e-3 et 8e-3 : non stables.** La plus grande valeur change d'un facteur 3,3 (92,8 → 28,4) et la troisième de 48 % ;
+  les rangs 4 à 15 restent entre 0,5 et 10 %.
+- **La hessienne n'est pas positive** : 8 valeurs de Ritz négatives sur 80 à ε = 4e-3, jusqu'à −6,82 (7,4 % de la plus grande),
+  4 sur 40 à ε = 8e-3 (−1,45). Au minimum de la perte, la hessienne conditionnelle devrait être positive : ces directions sont
+  le bruit du produit hessien-vecteur (équilibres à |F| ≈ 1e-5, paires de contact et nœuds du plan médian qui changent d'un
+  équilibre à l'autre), le même que celui des tests de symétrie.
+
+**Verdict, règle du 19 novembre appliquée : les valeurs de Ritz ne tiennent pas, P04 est close sans Laplace.**
+L'approximation de Laplace (écart type par sommet de c et k, rapport écart type / variation par échelle) **n'est pas obtenue, à
+cause du bruit de l'équilibre** : la hessienne par différences de gradients adjoints n'est ni symétrique à 5 % (tests du
+18 et du 19 novembre) ni indépendante de ε, et elle a des valeurs propres négatives. L'identifiabilité de P04 s'appuie donc sur les
+sensibilités (E46), les indices de Sobol et la récupération synthétique (E11, β = 1e-5) ; **a reste non identifié** (E11).
+`tools/laplace_posterior.py` reste validé sur le cas connu 8 × 8 et n'a pas servi. Piste si P07 en a besoin : réduire le bruit des
+équilibres (tolérance de Newton plus serrée, ensemble de contact gelé entre les deux équilibres d'un produit) avant tout autre
+Lanczos, ou un Kalman d'ensemble, sans dérivée.
