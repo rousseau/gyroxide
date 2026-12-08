@@ -297,12 +297,13 @@ fn main() -> Result<()> {
             sliver_height,
         } => {
             let (mut m, fields) = vtu::read(&input).with_context(|| format!("reading {}", input.display()))?;
-            let removed = gyroxide_mesh::clean::remove_boundary_slivers(&mut m, sliver_height)
-                .with_context(|| format!("cleaning {}", input.display()))?;
+            let r = gyroxide_mesh::clean::remove_boundary_slivers(&mut m, sliver_height);
             vtu::write(&output, &m, &fields).with_context(|| format!("writing {}", output.display()))?;
             println!(
-                "{}: {removed} flat surface tetrahedra removed, {} nodes, {} tets",
+                "{}: {} flat surface tetrahedra removed, {} kept (removing them would open the surface), {} nodes, {} tets",
                 output.display(),
+                r.removed,
+                r.kept,
                 m.n_nodes(),
                 m.n_tets()
             );
@@ -428,9 +429,9 @@ fn mesh_session(args: &MeshArgs) -> Result<()> {
         gyroxide_mesh::tetgen::tetrahedralise(&tetgen, pial.vertices(), pial.faces(), &args.switches, &work)?;
     let _ = std::fs::remove_dir_all(&work);
     let slivers = if args.sliver_height > 0.0 {
-        gyroxide_mesh::clean::remove_boundary_slivers(&mut mesh, args.sliver_height)?
+        gyroxide_mesh::clean::remove_boundary_slivers(&mut mesh, args.sliver_height)
     } else {
-        0
+        gyroxide_mesh::clean::Slivers::default()
     };
     let white_matter = gyroxide_mesh::inside::inside(&mesh.nodes, white.vertices(), white.faces());
     let near = gyroxide_mesh::distance::nearest(&mesh.nodes, &mesh.nodes[..nv]);
@@ -477,10 +478,12 @@ fn mesh_session(args: &MeshArgs) -> Result<()> {
     let (dlo, dhi) = mesh.dihedral_range_deg();
     let n_wm = white_matter.iter().filter(|&&w| w).count();
     println!(
-        "{}: {} nodes ({nv} pial), {} tets ({slivers} flat surface tets removed), {} white-matter nodes ({:.1} %) | min volume {vmin:.3e} mm3, dihedral {dlo:.1}-{dhi:.1} deg | {:.1}s",
+        "{}: {} nodes ({nv} pial), {} tets ({} flat surface tets removed, {} kept), {} white-matter nodes ({:.1} %) | min volume {vmin:.3e} mm3, dihedral {dlo:.1}-{dhi:.1} deg | {:.1}s",
         out.display(),
         mesh.n_nodes(),
         mesh.tets.len(),
+        slivers.removed,
+        slivers.kept,
         n_wm,
         100.0 * n_wm as f64 / mesh.n_nodes() as f64,
         t0.elapsed().as_secs_f64()

@@ -9,7 +9,7 @@
 //! changes the surface by its height only: its boundary faces are replaced by its other faces.
 
 use crate::topology::extract_boundary;
-use crate::{cross, norm, sub, MeshError, TetMesh};
+use crate::{cross, norm, sub, TetMesh};
 use std::collections::HashMap;
 
 /// Default threshold of [`remove_boundary_slivers`]: height below 1 % of the median surface edge.
@@ -54,54 +54,74 @@ fn closed_manifold(faces: &[[u32; 3]]) -> bool {
     count.values().all(|&c| c == 2)
 }
 
-/// Removes the tetrahedra whose four nodes are on the surface and whose smallest height is below
-/// `rel` times the median surface edge, then recomputes the boundary. Nodes are kept (none becomes
-/// orphan: a removed tetrahedron only has surface nodes, which keep their surface triangles). Returns the
-/// number of removed tetrahedra; the mesh is left unchanged, with an error, if the surface would stop
-/// being a closed manifold.
-pub fn remove_boundary_slivers(mesh: &mut TetMesh, rel: f64) -> Result<usize, MeshError> {
+/// Outcome of [`remove_boundary_slivers`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Slivers {
+    /// Flat surface tetrahedra removed.
+    pub removed: usize,
+    /// Flat surface tetrahedra kept, because removing them would open the surface or leave an orphan node.
+    pub kept: usize,
+}
+
+/// Removes, one at a time (flattest first), the tetrahedra whose four nodes are on the surface and whose
+/// smallest height is below `rel` times the median surface edge. Each is removed only if the surface stays a
+/// closed manifold and no node becomes orphan once it is gone (with those already removed); the others are
+/// kept and counted. The boundary is recomputed. Nodes are never removed.
+pub fn remove_boundary_slivers(mesh: &mut TetMesh, rel: f64) -> Slivers {
     let mut on_surface = vec![false; mesh.n_nodes()];
     for &n in mesh.faces.iter().flatten() {
         on_surface[n as usize] = true;
     }
     let limit = rel * median_surface_edge(mesh);
-    let flat: Vec<bool> = (0..mesh.n_tets())
-        .map(|i| mesh.tets[i].iter().all(|&n| on_surface[n as usize]) && min_height(mesh, i) < limit)
+    let mut flat: Vec<(f64, usize)> = (0..mesh.n_tets())
+        .filter(|&i| mesh.tets[i].iter().all(|&n| on_surface[n as usize]))
+        .map(|i| (min_height(mesh, i), i))
+        .filter(|&(h, _)| h < limit)
         .collect();
-    let removed = flat.iter().filter(|&&f| f).count();
-    if removed == 0 {
-        return Ok(0);
+    if flat.is_empty() {
+        return Slivers::default();
     }
-    let tets: Vec<[u32; 4]> = mesh
-        .tets
-        .iter()
-        .zip(&flat)
-        .filter(|(_, &f)| !f)
-        .map(|(t, _)| *t)
-        .collect();
-    let candidate = TetMesh {
-        nodes: mesh.nodes.clone(),
-        tets,
-        faces: Vec::new(),
-    };
-    let faces = extract_boundary(&candidate);
-    if !closed_manifold(&faces) {
-        return Err(MeshError::Invalid(format!(
-            "removing {removed} flat surface tetrahedra would open the surface"
-        )));
+    flat.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut gone = vec![false; mesh.n_tets()];
+    let mut report = Slivers::default();
+    let mut faces = mesh.faces.clone();
+    for &(_, i) in &flat {
+        gone[i] = true;
+        let candidate = TetMesh {
+            nodes: mesh.nodes.clone(),
+            tets: mesh
+                .tets
+                .iter()
+                .zip(&gone)
+                .filter(|(_, &g)| !g)
+                .map(|(t, _)| *t)
+                .collect(),
+            faces: Vec::new(),
+        };
+        let mut used = vec![false; mesh.n_nodes()];
+        for &n in candidate.tets.iter().flatten() {
+            used[n as usize] = true;
+        }
+        let f = extract_boundary(&candidate);
+        if used.iter().all(|&u| u) && closed_manifold(&f) {
+            report.removed += 1;
+            faces = f;
+        } else {
+            gone[i] = false;
+            report.kept += 1;
+        }
     }
-    let mut used = vec![false; mesh.n_nodes()];
-    for &n in candidate.tets.iter().flatten() {
-        used[n as usize] = true;
+    if report.removed > 0 {
+        mesh.tets = mesh
+            .tets
+            .iter()
+            .zip(&gone)
+            .filter(|(_, &g)| !g)
+            .map(|(t, _)| *t)
+            .collect();
+        mesh.faces = faces;
     }
-    if used.iter().any(|&u| !u) {
-        return Err(MeshError::Invalid(format!(
-            "removing {removed} flat surface tetrahedra would leave orphan nodes"
-        )));
-    }
-    mesh.tets = candidate.tets;
-    mesh.faces = faces;
-    Ok(removed)
+    report
 }
 
 #[cfg(test)]
@@ -133,7 +153,10 @@ mod tests {
     fn mesh_without_slivers_is_unchanged() {
         let mut m = voxel_ball(4, 10.0);
         let (t, f) = (m.tets.clone(), m.faces.clone());
-        assert_eq!(remove_boundary_slivers(&mut m, DEFAULT_SLIVER_HEIGHT).unwrap(), 0);
+        assert_eq!(
+            remove_boundary_slivers(&mut m, DEFAULT_SLIVER_HEIGHT),
+            Slivers::default()
+        );
         assert_eq!(m.tets, t);
         assert_eq!(m.faces, f);
     }
@@ -160,7 +183,10 @@ mod tests {
     fn flat_surface_tetrahedron_is_removed() {
         let mut m = pyramid_with_sliver(1e-6);
         assert_eq!(m.n_faces(), 6);
-        assert_eq!(remove_boundary_slivers(&mut m, DEFAULT_SLIVER_HEIGHT).unwrap(), 1);
+        assert_eq!(
+            remove_boundary_slivers(&mut m, DEFAULT_SLIVER_HEIGHT),
+            Slivers { removed: 1, kept: 0 }
+        );
         assert_eq!(m.n_tets(), 2);
         assert!(closed_manifold(&m.faces));
         assert_eq!(m.n_faces(), 6);
@@ -170,7 +196,27 @@ mod tests {
     #[test]
     fn thick_surface_tetrahedron_is_kept() {
         let mut m = pyramid_with_sliver(0.3);
-        assert_eq!(remove_boundary_slivers(&mut m, DEFAULT_SLIVER_HEIGHT).unwrap(), 0);
+        assert_eq!(
+            remove_boundary_slivers(&mut m, DEFAULT_SLIVER_HEIGHT),
+            Slivers::default()
+        );
         assert_eq!(m.n_tets(), 3);
+    }
+
+    #[test]
+    fn sliver_that_would_open_the_surface_is_kept() {
+        // A lone flat tetrahedron: removing it would leave its four nodes orphan.
+        let mut m = TetMesh {
+            nodes: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 1e-6]],
+            tets: vec![[0, 1, 2, 3]],
+            faces: Vec::new(),
+        };
+        m.fix_tet_orientation();
+        m.faces = extract_boundary(&m);
+        assert_eq!(
+            remove_boundary_slivers(&mut m, DEFAULT_SLIVER_HEIGHT),
+            Slivers { removed: 0, kept: 1 }
+        );
+        assert_eq!(m.n_tets(), 1);
     }
 }
