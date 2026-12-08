@@ -216,6 +216,7 @@ def main():
     ap.add_argument("--check", default=None, help="pas h de la vérification du gradient, ex. 0.05,0.25")
     ap.add_argument("--init", default=None, help="params.npz d'un étage précédent (z), sinon départ mesuré")
     ap.add_argument("--bin", default=str(ROOT / "target/release/examples/adjoint_week"))
+    ap.add_argument("--law", default="data/full/law", help="cartes de la loi de champs de la chaîne (relatif à la racine)")
     args = ap.parse_args()
     lo, hi = map(int, args.weeks.split("-"))
     weeks = list(range(lo, hi + 1))
@@ -228,7 +229,7 @@ def main():
     z0 = np.load(args.init)["z"] if args.init else z_mes
     z0 = stage.unpack(stage.pack(z0))
     edges = np.load(ROOT / "data/full_paper_r0857/prep/w22/edges.npy").astype(int)
-    ev = Weeks(weeks, out, args.bin, args.parallel)
+    ev = Weeks(weeks, out, args.bin, args.parallel, law=args.law)
     log = open(out / "log.tsv", "a")
     print("eval\tJ\tR\t" + "\t".join(f"L{n}" for n in weeks) + "\tsecondes", file=log, flush=True)
 
