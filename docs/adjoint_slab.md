@@ -1814,3 +1814,22 @@ identifiables que a semaine par semaine ; il est proposé en option (une étape)
   `Problem`, coût joint, gradient assemblé par ces dérivées, régularisation spatiale), le contrôle du gradient par différences finies (critère 1) et
   l'ajustement joint en arrière-plan.
 
+### Mode trajectoire (E125, 8 décembre 2026)
+
+Reprise d'E61 (décision de François du 8 décembre). Choix de mise en œuvre, qui s'écarte de « un seul `Problem` » prévu plus haut :
+
+- `adjoint_week --eval-grad <dossier>` : à un theta donné (`--theta-init`), équilibre depuis le checkpoint, perte de la semaine au dernier
+  niveau avec tous les niveaux cumulés (normalisation de la chaîne par `--level-norm`), gradient par l'adjoint, puis arrêt ; écrit
+  `eval.json`, `grad.npy` (a par sommet de surface, puis coefficients des champs) et `x_eq.npy`. Avec `--beta 0 --alpha 0`, c'est le
+  gradient de la seule perte de données.
+- `tools/trajectory_fit.py` : courbes (sigmoïde, Gompertz) et dérivées, étages A → t0 → r, régularisation sur les paramètres
+  adimensionnés, coût joint et L-BFGS (scipy) ; chaque évaluation lance `adjoint_week --eval-grad` pour les 9 semaines, **en
+  parallèle** (`--parallel`), ce qui remplace l'échange d'état dans un seul `Problem` (plus simple, et parallèle entre semaines ;
+  prix : 30 s d'installation et l'équilibre depuis le checkpoint à chaque évaluation, sans état chaud). c et k : coefficients de la
+  chaîne de la semaine (theta de `fit<n>_lbm`), non ajustés. Les courbes sont réécrites en Python (le module Rust
+  `gyroxide-model::trajectory` reste, testé) ; tests : `tools/tests/test_trajectory_fit.py` (dérivées contre différences finies,
+  étages, gradient du coût joint avec un évaluateur factice).
+- Essai court (PGX chargée à 94 % par d'autres calculs, SG 25 seule) : une évaluation en 15 min, dont 48 s pour l'adjoint ;
+  l'équilibre de départ (`--relax0 3000`) domine.
+
+
