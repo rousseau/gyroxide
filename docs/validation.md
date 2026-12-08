@@ -759,3 +759,45 @@ refaites ainsi (19 h 48 → 20 h 33 UTC).
   retirés et 1 gardé. Probablement ce tétraèdre gardé, comme à 36,1 SG avant nettoyage (E78) : non vérifié.
 - Les tétraèdres gardés sont ceux dont le retrait ouvrirait la surface (trois ou quatre faces sur le bord, ou voisins d'un autre).
   Les traiter demanderait une autre opération (par exemple basculer l'arête ou déplacer le sommet de surface), pas encore écrite.
+
+### Contact : voisinage exclu, banc rejoué (E124, 8 décembre 2026)
+
+**Cause de la divergence à 37,1 SG** (E123, NaN avant le pas 1 000) : pas le tétraèdre plat gardé, mais le **contact**. La
+surface piale y a une petite zone dégénérée (deux sommets à trois arêtes de 0,08 à 0,12 mm, contre 0,63 mm en moyenne) ; des
+triangles voisins de ces sommets, sans les contenir (leur deuxième anneau), sont au repos à 0,036 à 0,046 mm, sous la peau de
+répulsion (0,2 a, environ 0,063 mm), et la pénalité fait exploser la zone dès le pas 1 (énergie cinétique 4,3e-3 puis 3,35) ;
+sans contact, 1 000 pas tenus. **Correction** (décision de François du 8 décembre) : `build_pairs` n'apparie plus un point avec
+les triangles qui touchent un de ses voisins de surface (en plus de ceux qui le contiennent).
+
+Banc E123 rejoué avec ce contact (mêmes maillages nettoyés, même a, RTX, 20 000 pas à c = 0,5), écart final d'aire et de
+volume (pas 19 000) face à E123 :
+
+| SG | pas | NaN | éléments retournés (max) | aire / E123 | volume / E123 | durée (s) |
+|---|---|---|---|---|---|---|
+| 21,00 | 20 000 | 0 | 0 | +0,001 % | +0,000 % | 258 |
+| 21,86 | 20 000 | 0 | 0 | +0,000 % | +0,000 % | 259 |
+| 22,86 | 20 000 | 0 | 0 | +0,003 % | +0,000 % | 262 |
+| 23,57 | 20 000 | 0 | 0 | +0,000 % | +0,000 % | 264 |
+| 24,57 | 20 000 | 0 | 0 | +0,010 % | +0,000 % | 326 |
+| 25,57 | 20 000 | 0 | 0 | +0,001 % | +0,000 % | 267 |
+| 26,43 | 20 000 | 0 | 0 | +0,000 % | +0,000 % | 274 |
+| 27,14 | 20 000 | 0 | 0 | +0,000 % | +0,000 % | 276 |
+| 28,00 | 20 000 | 0 | 0 | +0,001 % | +0,000 % | 401 |
+| 29,00 | 20 000 | 0 | 0 | +0,001 % | +0,000 % | 296 |
+| 30,00 | 20 000 | 0 | 0 | +0,000 % | +0,000 % | 306 |
+| 30,86 | 20 000 | 0 | 0 | +0,001 % | +0,000 % | 309 |
+| 31,71 | 20 000 | 0 | 0 | +0,001 % | +0,000 % | 337 |
+| 32,57 | 20 000 | 0 | 0 | +0,001 % | +0,000 % | 421 |
+| 33,57 | 20 000 | 0 | 0 | +0,000 % | +0,000 % | 495 |
+| 34,57 | 20 000 | 0 | 0 | +0,000 % | +0,000 % | 571 |
+| 35,43 | 20 000 | 0 | 0 | +0,000 % | +0,000 % | 570 |
+| 36,14 | 20 000 | 0 | 1 | +0,002 % | +0,000 % | 2833 |
+| 37,14 | 20 000 | 0 | 0 | — (E123 : NaN) | — (E123 : NaN) | 633 |
+| 38,00 | 20 000 | 0 | 0 | +0,000 % | +0,000 % | 719 |
+
+- **Les 20 séances tiennent 20 000 pas sans NaN**, 37,1 SG comprise (633 s). Les 19 séances déjà stables ne bougent pas :
+  aire à 0,01 % au plus, volume identique au millième près.
+- 36,1 SG : un élément retourné passager (pas 17 000, 0 aux autres traces) et une durée de 2 833 s contre 532 s dans E123
+  (le GPU était libre ; cause de la lenteur non examinée).
+- Le maillage CORTET de 36,1 SG (E78, E122) diverge encore, mais au pas 100 au lieu du pas 1 : l'exclusion du voisinage ne
+  suffit pas pour lui (CORTET reste de côté, décision du 7 décembre).
