@@ -153,9 +153,10 @@ def start(kind, ts, Y, stage):
 # --- évaluation par adjoint_week ------------------------------------------------------------------------------------
 class Weeks:
     def __init__(self, weeks, out, binary, parallel, chain="out/paper_r0857", data="data/full_paper_r0857",
-                 law="data/full/law", mesh="data/meshes/w21_left_610k_s.mesh"):
-        self.weeks, self.out, self.bin, self.parallel = weeks, Path(out), binary, parallel
-        self.chain, self.data, self.law, self.mesh = ROOT / chain, ROOT / data, ROOT / law, ROOT / mesh
+                 law="data/full/law", mesh="data/meshes/w21_left_610k_s.mesh", root=ROOT):
+        self.weeks, self.out, self.bin, self.parallel = weeks, Path(out).resolve(), binary, parallel
+        self.root = Path(root).resolve()
+        self.chain, self.data, self.law, self.mesh = (self.root / x for x in (chain, data, law, mesh))
         self.theta = {n: np.load(self.chain / f"fit{n}_lbm" / "theta_final.npy") for n in weeks}
         self.norm = {}
         for n in weeks:
@@ -186,7 +187,7 @@ class Weeks:
         th[:NS] = a_n
         np.save(d / "theta.npy", th)
         with open(d / "run.log", "w") as log:
-            rc = subprocess.run(self.args(n, d / "theta.npy", d), stdout=log, stderr=subprocess.STDOUT, cwd=ROOT).returncode
+            rc = subprocess.run(self.args(n, d / "theta.npy", d), stdout=log, stderr=subprocess.STDOUT, cwd=self.root).returncode
         if rc != 0:
             raise RuntimeError(f"adjoint_week, semaine {n} : code {rc} ({d / 'run.log'})")
         e = json.loads((d / "eval.json").read_text())
@@ -217,6 +218,8 @@ def main():
     ap.add_argument("--init", default=None, help="params.npz d'un étage précédent (z), sinon départ mesuré")
     ap.add_argument("--bin", default=str(ROOT / "target/release/examples/adjoint_week"))
     ap.add_argument("--law", default="data/full/law", help="cartes de la loi de champs de la chaîne (relatif à la racine)")
+    ap.add_argument("--racine", default=str(ROOT), help="racine des données de la chaîne (data/, out/paper_r0857/) et dossier de "
+                    "travail d'adjoint_week ; défaut : le dépôt")
     args = ap.parse_args()
     lo, hi = map(int, args.weeks.split("-"))
     weeks = list(range(lo, hi + 1))
@@ -224,12 +227,13 @@ def main():
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     stage = Stage(args.stage, NS)
-    Y = np.load(ROOT / "data/meshes/w21_left_610k.nodal_a.npy")[np.array(weeks) - 21, :NS]
+    racine = Path(args.racine)
+    Y = np.load(racine / "data/meshes/w21_left_610k.nodal_a.npy")[np.array(weeks) - 21, :NS]
     z_mes = start(args.curve, ts, Y, Stage("A", NS))  # point de référence de la régularisation : le départ mesuré
     z0 = np.load(args.init)["z"] if args.init else z_mes
     z0 = stage.unpack(stage.pack(z0))
-    edges = np.load(ROOT / "data/full_paper_r0857/prep/w22/edges.npy").astype(int)
-    ev = Weeks(weeks, out, args.bin, args.parallel, law=args.law)
+    edges = np.load(racine / "data/full_paper_r0857/prep/w22/edges.npy").astype(int)
+    ev = Weeks(weeks, out, args.bin, args.parallel, law=args.law, root=racine)
     log = open(out / "log.tsv", "a")
     print("eval\tJ\tR\t" + "\t".join(f"L{n}" for n in weeks) + "\tsecondes", file=log, flush=True)
 
