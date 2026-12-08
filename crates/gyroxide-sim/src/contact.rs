@@ -28,9 +28,30 @@ pub struct ContactPairs {
     pub ell_width: usize,
 }
 
-/// Builds the candidate lists exactly like `createNNLtriangle`, except
-/// that the cell grid is unbounded (hash map) instead of a fixed box.
+/// Surface neighbours of each node (nodes joined to it by a boundary edge), indexed by node.
+fn surface_neighbours(mesh: &TetMesh) -> Vec<Vec<u32>> {
+    let mut nb: Vec<Vec<u32>> = vec![Vec::new(); mesh.nodes.len()];
+    for f in &mesh.faces {
+        for (a, b) in [(f[0], f[1]), (f[1], f[2]), (f[2], f[0])] {
+            if !nb[a as usize].contains(&b) {
+                nb[a as usize].push(b);
+            }
+            if !nb[b as usize].contains(&a) {
+                nb[b as usize].push(a);
+            }
+        }
+    }
+    nb
+}
+
+/// Builds the candidate lists like `createNNLtriangle`, except that the cell grid is unbounded (hash map)
+/// instead of a fixed box, and that a point is never paired with the triangles of its own surface
+/// neighbourhood: neither those that contain it nor those that touch one of its surface neighbours (its two
+/// rings of triangles). On a degenerate patch of the surface (a vertex with three very short edges), those
+/// triangles can lie closer than the repulsive skin at rest, and the penalty then blows the patch apart on the
+/// first step (E124, a session at 37.1 weeks).
 pub fn build_pairs(mesh: &TetMesh, surface_nodes: &[u32], x: &[Vec3], cell: f64, skin: f64) -> Vec<(u32, u32)> {
+    let nb = surface_neighbours(mesh);
     let key = |p: Vec3| -> [i64; 3] { std::array::from_fn(|k| (p[k] / cell).floor() as i64) };
     let mut grid: HashMap<[i64; 3], Vec<u32>> = HashMap::new();
     for (i, f) in mesh.faces.iter().enumerate() {
@@ -52,7 +73,8 @@ pub fn build_pairs(mesh: &TetMesh, surface_nodes: &[u32], x: &[Vec3], cell: f64,
                     };
                     for &tri in list {
                         let f = mesh.faces[tri as usize];
-                        if f.contains(&pt) {
+                        let ring = &nb[pt as usize];
+                        if f.iter().any(|v| *v == pt || ring.contains(v)) {
                             continue;
                         }
                         let (q, _) = closest_point_triangle(p, x[f[0] as usize], x[f[1] as usize], x[f[2] as usize]);
@@ -358,4 +380,52 @@ pub fn count_active(pairs: &ContactPairs, x: &V3, hc: f64) -> usize {
 /// Maximum displacement of the surface nodes since `x_old` (one scalar read).
 pub fn max_surface_displacement(x: &V3, surface: &I1, x_old: &V3) -> f64 {
     crate::algebra::scalar(x.select(surface).sub(x_old).norm().max())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A 3 x 3 grid of surface nodes (spacing 1) in the plane z = 0, two triangles per square, plus one
+    /// separate triangle (nodes 9, 10, 11) at height `h` above the centre node 4.
+    fn grid(h: f64) -> TetMesh {
+        let mut nodes: Vec<Vec3> = (0..9).map(|i| [(i % 3) as f64, (i / 3) as f64, 0.0]).collect();
+        nodes.extend([[0.5, 0.5, h], [1.5, 0.5, h], [1.0, 1.5, h]]);
+        let mut faces = Vec::new();
+        for j in 0..2u32 {
+            for i in 0..2u32 {
+                let a = j * 3 + i;
+                faces.push([a, a + 1, a + 4]);
+                faces.push([a, a + 4, a + 3]);
+            }
+        }
+        faces.push([9, 10, 11]);
+        TetMesh {
+            nodes,
+            tets: Vec::new(),
+            faces,
+        }
+    }
+
+    #[test]
+    fn other_sheet_within_the_skin_is_paired() {
+        let m = grid(0.01);
+        let pairs = build_pairs(&m, &[4], &m.nodes, 2.0, 0.05);
+        assert_eq!(
+            pairs,
+            vec![(4, 8)],
+            "only the separate triangle, never the grid around the node"
+        );
+    }
+
+    #[test]
+    fn triangles_of_the_two_rings_are_not_paired() {
+        // Fold the far corner (node 8) down onto the centre: the triangle (4, 5, 8) contains node 4 and the
+        // triangle (8, 7, ...) touches its neighbours 5 and 7: none of them may be paired with node 4, however
+        // close (the old rule only skipped the triangles containing the node).
+        let mut m = grid(1.0);
+        m.nodes[8] = [1.0, 1.0, 0.01];
+        let pairs = build_pairs(&m, &[4], &m.nodes, 2.0, 0.05);
+        assert!(pairs.is_empty(), "{pairs:?}");
+    }
 }
