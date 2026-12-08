@@ -91,6 +91,15 @@ enum Cmd {
     /// fields gray_matter (1 grey matter, 0 white matter: inside the white surface) and cortex (cortex
     /// mask of the nearest pial vertex).
     Mesh(MeshArgs),
+    /// Cleans an existing tetrahedral .vtu before `run`: removes the flat tetrahedra spanned by four surface
+    /// vertices (as `mesh` does), keeping the nodes and the per-node fields.
+    Clean {
+        input: PathBuf,
+        output: PathBuf,
+        /// Height threshold, as a fraction of the median surface edge.
+        #[arg(long, default_value_t = gyroxide_mesh::clean::DEFAULT_SLIVER_HEIGHT)]
+        sliver_height: f64,
+    },
     /// Writes a voxel-ball test mesh in Netgen .mesh format.
     Ball {
         /// Cubes per diameter.
@@ -146,6 +155,11 @@ struct MeshArgs {
     /// desc- entity of the output (the method).
     #[arg(long, default_value = DEFAULT_MESH_DESC)]
     desc: String,
+    /// Removes the flat tetrahedra spanned by four surface vertices (height below this fraction of the
+    /// median surface edge; 0: none removed): with Y, TetGen leaves some in narrow sulci, and the explicit
+    /// integration diverges on them (E78).
+    #[arg(long, default_value_t = gyroxide_mesh::clean::DEFAULT_SLIVER_HEIGHT)]
+    sliver_height: f64,
 }
 
 /// desc- entity of the session meshes written by `gyroxide mesh` (and read by default by `run --bids`).
@@ -277,6 +291,23 @@ fn main() -> Result<()> {
             Ok(())
         }
         Cmd::Mesh(args) => mesh_session(&args),
+        Cmd::Clean {
+            input,
+            output,
+            sliver_height,
+        } => {
+            let (mut m, fields) = vtu::read(&input).with_context(|| format!("reading {}", input.display()))?;
+            let removed = gyroxide_mesh::clean::remove_boundary_slivers(&mut m, sliver_height)
+                .with_context(|| format!("cleaning {}", input.display()))?;
+            vtu::write(&output, &m, &fields).with_context(|| format!("writing {}", output.display()))?;
+            println!(
+                "{}: {removed} flat surface tetrahedra removed, {} nodes, {} tets",
+                output.display(),
+                m.n_nodes(),
+                m.n_tets()
+            );
+            Ok(())
+        }
         Cmd::Eval { args } => eval(&args),
         Cmd::Ball { n, out } => {
             let m = generate::voxel_ball(n, 1.0);
@@ -393,8 +424,14 @@ fn mesh_session(args: &MeshArgs) -> Result<()> {
     }
     let work = std::env::temp_dir().join(format!("gyroxide-mesh-{}", std::process::id()));
     let t0 = Instant::now();
-    let mesh = gyroxide_mesh::tetgen::tetrahedralise(&tetgen, pial.vertices(), pial.faces(), &args.switches, &work)?;
+    let mut mesh =
+        gyroxide_mesh::tetgen::tetrahedralise(&tetgen, pial.vertices(), pial.faces(), &args.switches, &work)?;
     let _ = std::fs::remove_dir_all(&work);
+    let slivers = if args.sliver_height > 0.0 {
+        gyroxide_mesh::clean::remove_boundary_slivers(&mut mesh, args.sliver_height)?
+    } else {
+        0
+    };
     let white_matter = gyroxide_mesh::inside::inside(&mesh.nodes, white.vertices(), white.faces());
     let near = gyroxide_mesh::distance::nearest(&mesh.nodes, &mesh.nodes[..nv]);
     let gray: Vec<f64> = white_matter.iter().map(|&w| if w { 0.0 } else { 1.0 }).collect();
@@ -440,7 +477,7 @@ fn mesh_session(args: &MeshArgs) -> Result<()> {
     let (dlo, dhi) = mesh.dihedral_range_deg();
     let n_wm = white_matter.iter().filter(|&&w| w).count();
     println!(
-        "{}: {} nodes ({nv} pial), {} tets, {} white-matter nodes ({:.1} %) | min volume {vmin:.3e} mm3, dihedral {dlo:.1}-{dhi:.1} deg | {:.1}s",
+        "{}: {} nodes ({nv} pial), {} tets ({slivers} flat surface tets removed), {} white-matter nodes ({:.1} %) | min volume {vmin:.3e} mm3, dihedral {dlo:.1}-{dhi:.1} deg | {:.1}s",
         out.display(),
         mesh.n_nodes(),
         mesh.tets.len(),
