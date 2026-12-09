@@ -1831,5 +1831,12 @@ Reprise d'E61 (décision de François du 8 décembre). Choix de mise en œuvre, 
   étages, gradient du coût joint avec un évaluateur factice).
 - Essai court (PGX chargée à 94 % par d'autres calculs, SG 25 seule) : une évaluation en 15 min, dont 48 s pour l'adjoint ;
   l'équilibre de départ (`--relax0 3000`) domine.
+- **Contrôle du gradient (critère 1) : non tenu** (8 décembre, PGX ; direction lisse, étage A) : rapport différence finie / adjoint
+  1,70 à h = 0,05 et 2,06 à h = 0,25 ; par semaine 1,2 à 2,3 de SG 22 à 27, 0,95 à 1,14 de SG 24 et 28 à 30. **Cause** (diagnostic du
+  9 décembre, SG 23) : des **modes mous** de l'équilibre aux semaines précoces ; le Newton s'arrête vers |F| = 1e-5, la position de
+  l'équilibre le long de ces modes dépend du décalage du solveur (K + σI : perte 4,737 → 4,804 quand σ passe de 1e-3 à 1e-5 fois le
+  quotient de Rayleigh), la perte n'est pas lisse à moins de 1e-3 près sur a, et l'adjoint, calculé avec le même décalage, sous-estime
+  la réponse dans ces directions. Ce n'est pas une erreur du mode trajectoire : la chaîne hebdomadaire utilise le même gradient.
+  **Décision de François (9 décembre)** : ajuster avec ce gradient, critère 1 déclaré non tenu, jugement sur le critère 3.
 
 
