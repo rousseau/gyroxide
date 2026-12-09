@@ -3448,6 +3448,39 @@ fn main() {
             .collect();
         println!("start loss per level: {}", report.join(", "));
     }
+    // --eval-grad <dir> (E125, mode trajectoire de P07) : perte de la semaine au theta donné (--theta-init), au dernier
+    // niveau avec tous les niveaux cumulés (--level-norm pour garder la normalisation de la chaîne), et gradient de cette
+    // perte par l'adjoint, puis arrêt. Écrit eval.json (perte de forme, régularisation, résidu de l'équilibre),
+    // grad.npy (gradient dans la disposition réduite de theta : a par sommet de surface, puis coefficients des champs) et
+    // x_eq.npy (équilibre). Utiliser --beta 0 (et --alpha 0) : la régularisation est celle des paramètres de trajectoire.
+    if let Some(dir) = opt("--eval-grad") {
+        std::fs::create_dir_all(&dir).unwrap();
+        if cumulative {
+            p.active = if only_last {
+                norm_levels[norm_levels.len() - 1..].to_vec()
+            } else {
+                norm_levels.clone()
+            };
+        }
+        p.set_level(levels.last().unwrap().0);
+        let (le, re, gxe) = p.loss(&x, &theta);
+        let te = Instant::now();
+        let (ge, it, res) = p.gradient(&x, &theta, &gxe, sigma, cg);
+        npy::write_f64(dir.join("grad.npy"), &[ge.len()], &ge).unwrap();
+        let flat: Vec<f64> = x.iter().flatten().copied().collect();
+        npy::write_f64(dir.join("x_eq.npy"), &[x.len(), 3], &flat).unwrap();
+        let json = format!(
+            "{{\"loss\": {le:.12e}, \"reg\": {re:.12e}, \"residual\": {:.3e}, \"cg_iterations\": {it}, \"cg_residual\": {res:.3e}}}\n",
+            p.last_residual.1
+        );
+        std::fs::write(dir.join("eval.json"), json).unwrap();
+        println!(
+            "eval-grad: loss {le:.8e}, reg {re:.3e}, |g| {:.3e}, CG {it} it, {:.1}s",
+            ge.iter().map(|v| v * v).sum::<f64>().sqrt(),
+            te.elapsed().as_secs_f64()
+        );
+        return;
+    }
     // L-BFGS, one run per resolution level (history reset when the loss changes).
     let m = 5;
     let mut hist: Vec<(Vec<f64>, Vec<f64>)> = Vec::new();
