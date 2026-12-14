@@ -86,6 +86,11 @@ ap.add_argument("--medial-thick", type=float, default=0.6, help="pial-white dist
 ap.add_argument("--medial-dist", type=float, default=8.0, help="max distance (mm) from the most medial point for wall vertices")
 ap.add_argument("--mask-smooth", type=int, default=10, help="smoothing iterations of the growth mask")
 ap.add_argument("--maxvol", type=float, default=0.0, help="max tet volume, normalised units (0 = graded from the surface)")
+ap.add_argument("--band-size", type=float, default=0.0,
+                help="target edge (mm) within --band-depth of the surface: refines the cortex through its thickness "
+                "(TetGen -m on a background mesh, a first coarse tetrahedralisation; 0 = off)")
+ap.add_argument("--band-depth", type=float, default=1.5, help="depth (mm) of the refined band under the surface")
+ap.add_argument("--band-grade", type=float, default=0.5, help="growth of the target edge (mm per mm) below the band")
 ap.add_argument("--quality", type=float, default=1.5, help="TetGen radius-edge bound")
 ap.add_argument("--cog", type=float, nargs=3, help="normalisation centre (default: mean of the surface points)")
 ap.add_argument("--maxd", type=float, help="normalisation scale (default: max |p - cog| component)")
@@ -132,6 +137,41 @@ q = np.column_stack([-(p[:, 1] - c[1]), p[:, 0] - c[0], -(p[:, 2] - c[2])]) / d
 # pytetgen ignores maxvolume, so the switches are spelled out.)
 sw = f"pq{args.quality}/10Y" + (f"a{args.maxvol:g}" if args.maxvol > 0 else "") + "Q"
 nodes, tets = tetgen.TetGen(q, tri.astype(np.int32)).tetrahedralize(switches=sw)[:2]
+if args.band_size > 0:
+    # Background mesh: the coarse mesh, with a target size per node (normalised units) that is band_size within
+    # band_depth of the surface and grows linearly below; TetGen -m inserts interior points to meet it.
+    # (TetGen binary: the pytetgen bgmesh path crashes on this mesh)
+    import shutil
+    import subprocess
+    import tempfile
+
+    from scipy.spatial import cKDTree as _T
+
+    exe = shutil.which("tetgen") or str(Path.home() / ".local/bin/tetgen")
+    depth = _T(q).query(nodes)[0] * d
+    size = (args.band_size + args.band_grade * np.maximum(depth - args.band_depth, 0.0)) / d
+    print(f"band refinement: {args.band_size} mm within {args.band_depth} mm of the surface "
+          f"(coarse mesh {len(nodes)} nodes, {exe})")
+    # refine the coarse mesh (-r) under a per-tet volume bound (-a, .vol: regular tet of the target edge at its centroid)
+    tets = np.asarray(tets, np.int64)
+    vmax = (size[tets].mean(1)) ** 3 / (6 * np.sqrt(2))
+    with tempfile.TemporaryDirectory() as td:
+        t = Path(td)
+        with open(t / "f.node", "w") as f:
+            f.write(f"{len(nodes)} 3 0 0\n")
+            np.savetxt(f, np.column_stack([np.arange(1, len(nodes) + 1), nodes]), fmt=["%d", "%.12g", "%.12g", "%.12g"])
+        with open(t / "f.ele", "w") as f:
+            f.write(f"{len(tets)} 4 0\n")
+            np.savetxt(f, np.column_stack([np.arange(1, len(tets) + 1), tets + 1]), fmt="%d")
+        with open(t / "f.face", "w") as f:
+            f.write(f"{len(tri)} 1\n")
+            np.savetxt(f, np.column_stack([np.arange(1, len(tri) + 1), tri + 1, np.ones(len(tri), int)]), fmt="%d")
+        with open(t / "f.vol", "w") as f:
+            f.write(f"{len(tets)}\n")
+            np.savetxt(f, np.column_stack([np.arange(1, len(tets) + 1), vmax]), fmt=["%d", "%.9g"])
+        subprocess.run([exe, f"-rq{args.quality}/10aYQ", str(t / "f")], check=True)
+        nodes = np.loadtxt(t / "f.1.node", skiprows=1, comments="#")[:, 1:4]
+        tets = np.loadtxt(t / "f.1.ele", skiprows=1, comments="#", dtype=np.int64)[:, 1:5] - 1
 tets = np.asarray(tets, dtype=np.int64)
 assert np.allclose(nodes[:ns], q), "TetGen reordered the surface vertices"
 
@@ -157,7 +197,11 @@ a, b, cc = (nodes[faces[:, k]] for k in range(3))
 inward = np.einsum("ij,ij->i", np.cross(b - a, cc - a), nodes[oppn] - a) > 0
 faces[inward] = faces[inward][:, [0, 2, 1]]
 assert faces.max() < ns and len(faces) == len(tri), "boundary differs from the atlas surface"
-assert np.array_equal(np.unique(np.sort(faces, 1), axis=0), np.unique(np.sort(tri, 1), axis=0))
+_fa, _tr = (set(map(tuple, np.sort(z, 1))) for z in (faces, tri))
+if _fa != _tr:
+    # refinement (-r) may flip a few boundary edges: tolerated below 1 % (the surface vertices are kept, in order)
+    assert args.band_size > 0 and len(_fa - _tr) < 0.01 * len(tri), f"boundary differs: {len(_fa - _tr)} faces"
+    print(f"warning: {len(_fa - _tr)} boundary faces differ from the surface triangles (edge flips of the refinement)")
 
 # Growth mask on interior nodes: value of the nearest surface vertex.
 gr = np.empty(len(nodes))
