@@ -55,6 +55,11 @@
 //! take their owner's value), --save-checkpoint the fitted equilibrium as a restart point of
 //! `gyroxide run --resume` (v = 0), --save-surface its surface.
 //!
+//! --reparam free|smooth|mlp: reparametrised fit of the week (examples/reparam/mod.rs), theta =
+//! theta-init + band(u), u per vertex, smoothed (S^m z) or from a neural field over the surface
+//! (MLP on Fourier features of the rest position and --reparam-features), Adam on its variables;
+//! --reparam-iters n, --reparam-lr, --reparam-smooth m, --reparam-fmax f, --reparam-descr
+//! <prep dir of the previous week> (inputs: measured a and H, curvature and depth of that surface).
 //! --grad-out dir: one evaluation for an outer optimiser (theta = f(w), a network or any other
 //! reparametrisation): at the equilibrium of --theta-init, writes the loss of the last level
 //! (eval.json, all levels with --cumulative; pass --level-norm to keep the normalisation fixed
@@ -93,6 +98,9 @@ use gyroxide_sim::Simulation;
 use gyroxide_validate::npy;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+
+#[path = "reparam/mod.rs"]
+mod reparam;
 
 struct Problem {
     sim: Simulation,
@@ -2256,7 +2264,7 @@ fn main() {
         // last level (all levels with --cumulative, normalised by --level-norm so that it does not move between
         // calls) and its gradient dL/dtheta at the equilibrium of --theta-init, then stop. The equilibrium is saved
         // as a restart point (warm start of the next call).
-        let dir = PathBuf::from(dir);
+
         std::fs::create_dir_all(&dir).unwrap();
         p.set_level(levels.last().unwrap().0);
         if cumulative {
@@ -2295,6 +2303,54 @@ fn main() {
             d.2[0],
             dir.display()
         );
+        return;
+    }
+    if let Some(kind) = opt("--reparam") {
+        // Reparametrised fit (examples/reparam/mod.rs): the loss of the last level, as --grad-out.
+        p.set_level(levels.last().unwrap().0);
+        if cumulative {
+            p.active = if only_last {
+                norm_levels[norm_levels.len() - 1..].to_vec()
+            } else {
+                norm_levels.clone()
+            };
+        }
+        let theta_base = theta.clone();
+        let ctx = reparam::Ctx {
+            kind: kind.to_string_lossy().into_owned(),
+            iters: flag("--reparam-iters", 100.0) as usize,
+            lr: args
+                .iter()
+                .position(|a| a == "--reparam-lr")
+                .map(|i| args[i + 1].parse().unwrap()),
+            smooth: flag("--reparam-smooth", 10.0) as usize,
+            fmax: flag("--reparam-fmax", 4.0),
+            features: opt("--reparam-features"),
+            descr: opt("--reparam-descr"),
+            a_row: {
+                let a = npy::read(&a_path).unwrap();
+                let n = a.shape[1];
+                a.data[knot * n..knot * n + p.na].to_vec()
+            },
+            h_row: {
+                let Schedule::Nodal { h, .. } = &params.schedule else {
+                    unreachable!()
+                };
+                let a = npy::read(h).unwrap();
+                let n = a.shape[1];
+                a.data[knot * n..knot * n + p.na].to_vec()
+            },
+            rest: &mesh.nodes,
+            relax,
+            sigma,
+            cg,
+            field_band,
+            mm_level: *mm_levels.last().unwrap(),
+            out: &out,
+            step: state["step"].clone(),
+            t,
+        };
+        reparam::run(&mut p, x.clone(), &theta_base, ctx, &mesh);
         return;
     }
     let (mut ls, mut lr, mut gx) = p.loss(&x, &theta);

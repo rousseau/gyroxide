@@ -33,8 +33,8 @@ default = ["wgpu"]
 # wgpu picks Metal / Vulkan / DX12 natively; fusion merges element-wise chains.
 wgpu = ["burn/wgpu", "burn/fusion"]
 cuda = ["burn/cuda", "burn/fusion"]
-# Reverse-mode automatic differentiation (examples/ad_bench.rs).
-autodiff = ["burn/autodiff"]
+# Reverse-mode automatic differentiation (examples/ad_bench.rs) ; optimiseurs de Burn (examples/reparam).
+autodiff = ["burn/autodiff", "burn/optim"]
 
 [[example]]
 name = "ad_bench"
