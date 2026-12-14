@@ -55,6 +55,12 @@
 //! take their owner's value), --save-checkpoint the fitted equilibrium as a restart point of
 //! `gyroxide run --resume` (v = 0), --save-surface its surface.
 //!
+//! --grad-out dir: one evaluation for an outer optimiser (theta = f(w), a network or any other
+//! reparametrisation): at the equilibrium of --theta-init, writes the loss of the last level
+//! (eval.json, all levels with --cumulative; pass --level-norm to keep the normalisation fixed
+//! between calls), dL/dtheta (grad.npy) and the equilibrium as a restart point (x.npy, v.npy,
+//! growth_prev.npy, state.json: warm start of the next call), then stops.
+//!
 //! Prep dir (tools/adjoint_prep.py): target.npy (atlas surface of the week, simulation frame),
 //! edges.npy, owner.npy (surface vertex of each node), cortex.npy, theta0.npy (measured a).
 //!
@@ -2245,6 +2251,52 @@ fn main() {
     );
     let crit_of = |d: &(usize, [f64; 4], [f64; 4], [f64; 4]), rigid: bool| if rigid { d.2[0] } else { d.1[0] };
     let mut best = (dev0.last().unwrap().2[0], theta.clone(), x.clone(), 0usize);
+    if let Some(dir) = opt("--grad-out") {
+        // One evaluation for an outer optimiser (a reparametrisation theta = f(w), e.g. a network): the loss of the
+        // last level (all levels with --cumulative, normalised by --level-norm so that it does not move between
+        // calls) and its gradient dL/dtheta at the equilibrium of --theta-init, then stop. The equilibrium is saved
+        // as a restart point (warm start of the next call).
+        let dir = PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        p.set_level(levels.last().unwrap().0);
+        if cumulative {
+            p.active = if only_last {
+                norm_levels[norm_levels.len() - 1..].to_vec()
+            } else {
+                norm_levels.clone()
+            };
+        }
+        let (ls, lr, gx) = p.loss(&x, &theta);
+        let (g, it, res) = p.gradient(&x, &theta, &gx, sigma, cg);
+        let n_inv = p.n_inverted(&x, &theta);
+        npy::write_f64(dir.join("grad.npy"), &[g.len()], &g).unwrap();
+        save_rows(dir.join("x.npy"), &x);
+        save_rows(dir.join("v.npy"), &p.v0);
+        let s = p.growth(&theta);
+        npy::write_f64(dir.join("growth_prev.npy"), &[s.len()], &s).unwrap();
+        std::fs::write(
+            dir.join("state.json"),
+            serde_json::json!({ "step": state["step"], "t": t }).to_string(),
+        )
+        .unwrap();
+        let d = dev0.last().unwrap();
+        std::fs::write(
+            dir.join("eval.json"),
+            serde_json::json!({ "loss": ls + lr, "shape": ls, "reg": lr, "cg_iters": it, "cg_residual": res,
+                                "rigid_mm": d.2[0], "absolute_mm": d.1[0], "level": d.0,
+                                "inverted": n_inv })
+            .to_string(),
+        )
+        .unwrap();
+        println!(
+            "grad-out: loss {:.6e} (shape {ls:.6e}, reg {lr:.3e}), |g| {:.3e}, rigid rms {:.3} mm, written to {}",
+            ls + lr,
+            g.iter().map(|v| v * v).sum::<f64>().sqrt(),
+            d.2[0],
+            dir.display()
+        );
+        return;
+    }
     let (mut ls, mut lr, mut gx) = p.loss(&x, &theta);
     // Lowest cost L of the current level (reset at each level: the active levels change the loss).
     let mut best_loss = (ls + lr, theta.clone(), x.clone(), 0usize);
