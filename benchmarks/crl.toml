@@ -72,5 +72,5 @@ cible = "atlas_dhcp"  # surfaces surfx contre l'atlas dHCP de la même semaine (
 depart = 21           # âge du maillage de départ (gyroxide mesh, puis gyroxide clean -> desc-clean)
 
 [simulation]
-# simulation directe depuis SG 21, paramètres tallinen2016 (sans tables de croissance mesurées : pas de chaîne adjointe ici)
-commande = "{gyroxide} run --bids {bids} --participant {participant} --session {age0} --hemi {cote} --mesh-desc clean"
+# simulation directe depuis SG 21, comme bench/chaine.sh d'oxide : tallinen2016, croissance uniforme, sans plan médian, 20 000 pas
+commande = "{gyroxide} run --bids {bids} --participant {participant} --session {age0} --label bench --hemi {cote} --mesh-desc clean --steps 20000 --uniform-growth --no-midplane"

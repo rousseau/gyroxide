@@ -51,4 +51,4 @@ options_surfx = ["--edge", "0.35"]  # surfaces mi-corticales de l'atlas
 depart = 85
 
 [simulation]
-commande = "{gyroxide} run --bids {bids} --participant {participant} --session {age0} --hemi {cote} --mesh-desc clean"
+commande = "{gyroxide} run --bids {bids} --participant {participant} --session {age0} --label bench --hemi {cote} --mesh-desc clean --steps 20000 --uniform-growth --no-midplane"
