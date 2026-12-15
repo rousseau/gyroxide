@@ -6,7 +6,7 @@
 
 Si --blanche est donnée (même triangulation que la surface, cas de surfx : la piale est la blanche déplacée), la surface
 comparée est la mi-épaisseur (blanche + piale) / 2. Recalage rigide par ICP (points les plus proches, Kabsch), départ
-centré, en essayant les 8 symétries d'axes (le repère de l'atlas peut retourner un axe) ; on garde la meilleure ; --echelle :
+par les axes principaux, en essayant les 8 sens d'axes (le repère de l'atlas peut retourner un axe) ; on garde le meilleur ; --echelle :
 similitude (Umeyama), pour une référence dans un repère normalisé. Écrit : distance symétrique (rms, médiane, p95, mm) après
 recalage, échelle, rapport d'aire surface / référence, symétrie retenue.
 """
@@ -63,8 +63,11 @@ def distances(a, b):
 def controle(v, f, ref_v, ref_f, echelle=False):
     best = None
     c, cr = v.mean(0), ref_v.mean(0)
+    # départ : axes principaux de la surface sur ceux de la référence, avec les 8 choix de sens des axes
+    pa = np.linalg.eigh(np.cov((v - c).T))[1]
+    pr = np.linalg.eigh(np.cov((ref_v - cr).T))[1]
     for s in itertools.product([1, -1], repeat=3):
-        x = icp((v - c) * s + cr, ref_v, echelle=echelle)
+        x = icp(((v - c) @ pa) * s @ pr.T + cr, ref_v, echelle=echelle)
         d = distances(x, ref_v)
         rms = float(np.sqrt((d**2).mean()))
         if best is None or rms < best["rms_mm"]:
