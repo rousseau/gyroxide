@@ -106,6 +106,7 @@ gyroxide et de surfoxide. Envoyée sur Garage avec les mesures et le rapport.
 | `dhcp.toml` | atlas de surfaces dHCP (242 sujets) | SG 21–36 | `garage:atlas/fetal/dhcp-fetal-surface/atlas` | valide |
 | `crl.toml` | atlas CRL2025 v2.1, T2w + labels | SG 21–37 | `garage:fetal-crl2025/derivatives/crl2025-t2w-atlas` | valide (E131) |
 | `macaque-onprc.toml` | macaque rhésus ONPRC 2.0 | JG 85–155 (7 âges) | `garage:atlas/animal/onprc-fetal-macaque-2.0` | valide (E132) |
+| `macaque-rhesus.toml` | macaque rhésus fœtal (rhesus-fetal), T2w + labels 2019 | JG 85, 110, 135 | `garage:atlas/animal/rhesus-fetal` | valide (E132) |
 | `furet-ohsu.toml` | furet OHSU | JPN 8–38 (6 âges) | `garage:atlas/animal/ohsu-ferret` | brouillon (E133) |
 | `babofet.toml` | Babofet, babouin fœtal longitudinal | JG 92–155 (premier sujet) | `garage:animal-baboon-fetal` | brouillon (E134) |
 
@@ -164,7 +165,10 @@ Simulation (non lancée, calcul long) : `[simulation] commande` du manifeste, pa
   ce qui appuie aussi la table de labels reprise de rhesus-fetal. L'aire surfx est plus grande de 15 à 30 % : surfaces moins
   lissées et maillage plus fin (arêtes de 0,35 mm, 1,5 fois plus de sommets) que celles d'ONPRC. Un premier ICP, départ centré
   sans axes principaux, restait dans des minima locaux (médianes de 0,9 à 1,7 mm) : d'où l'initialisation par les axes.
-- Simulation préparée, non lancée (`--etapes simulate`).
+- Simulation : `1215-111252-gyroxide-bench-macaque` dans la file de la PGX (15 décembre).
+- **rhesus-fetal** (`macaque-rhesus.toml`, mêmes codes et tables fournies, voxels de 0,5 mm, mêmes réglages) : G85, G110, G135 de
+  genre 0, contrat respecté ; aire de la surface blanche 1 165, 2 985 et 6 499 mm², contre 1 151, 3 106 et 6 640 mm² pour ONPRC
+  aux mêmes âges (écarts de 1 à 4 %) : deux atlas du même groupe, cohérents. Maillage G85 : 17 185 nœuds.
 
 ## Reste à faire
 
