@@ -15,7 +15,8 @@ manifeste TOML par jeu (benchmarks/<jeu>.toml ; spécification : docs/benchmark.
   mesh      `gyroxide mesh` + `gyroxide clean` à l'âge de départ (`maillage.depart`) ; rien pour un maillage existant
   simulate  commande `bin/lance` de la simulation (jamais exécutée ici : un calcul long attend le message écrit de François)
   measure   mesures par âge (scorecard de `gyroxide eval` ; ligne de référence « âge précédent contre âge » pour un atlas à
-            correspondance de sommets) ; comparées à la référence du manifeste s'il y en a une
+            correspondance de sommets ; `cible = "atlas_dhcp"` ; contrôle des surfaces contre `surfaces.controle`, ICP rigide,
+            controle.tsv) ; comparées à la référence du manifeste s'il y en a une
   report    tableau TSV par âge (<travail>/<jeu>/rapport.tsv) ; --envoi copie <travail>/<jeu> (hors source) sur Garage
 
 Temps : t = (âge - âge_0) / (âge_1 - âge_0), âge_0 et âge_1 les bornes `temps.debut`, `temps.fin` du manifeste, dans l'unité
@@ -207,7 +208,8 @@ def commandes(m, travail, machine):
     surf = m.get("surfaces", {})
     if not surf.get("fournies"):
         for a in m["temps"]["ages"]:
-            out["surfaces"].append(f"surfx run --bids {d / 'bids'} --participant {sub} --session {a} --hemi {surf.get('cote', 'L')}")
+            out["surfaces"].append(f"surfx run --bids {d / 'bids'} --participant {sub} --session {a} --hemi {surf.get('cote', 'L')}"
+                                   + "".join(f" {x}" for x in surf.get("options_surfx", [])))
     res = m.get("maillage", {})
     a0 = res.get("depart", m["temps"]["ages"][0])
     cote = surf.get("cote", "L")
@@ -293,7 +295,8 @@ def surfaces(m, travail):
     for a in m["temps"]["ages"]:
         with open(d / "journaux" / f"surfx_{a}.log", "w") as log:
             r = subprocess.run([exe, "run", "--bids", str(d / "bids"), "--participant", sub, "--session", str(a),
-                                "--hemi", cote], stdout=log, stderr=subprocess.STDOUT).returncode
+                                "--hemi", cote] + [str(x) for x in surf.get("options_surfx", [])],
+                               stdout=log, stderr=subprocess.STDOUT).returncode
         print(f"surfaces : âge {a} : {'ok' if r == 0 else f'échec {r}'}", flush=True)
         rc |= int(r != 0)
     return rc
@@ -330,11 +333,12 @@ def measure(m, travail):
     mes = m.get("mesure", {})
     d = dossier_jeu(m, travail) / "mesures"
     d.mkdir(parents=True, exist_ok=True)
+    rc = controle_surfaces(m, travail) if m.get("surfaces", {}).get("controle") else 0
     if mes.get("cible") == "atlas_dhcp":
-        return mesure_contre_dhcp(m, travail, d, scorecard)
+        return rc | mesure_contre_dhcp(m, travail, d, scorecard)
     if mes.get("ligne_reference") != "persistence":
         print("measure : pas de ligne de référence pour ce jeu (mesure des simulations : après simulate)")
-        return 0
+        return rc
     ages = m["temps"]["ages"]
     rc = scorecard.main(["--persistence", "--atlas-dir", str(source_locale(m, travail)), "--weeks",
                          f"{ages[1]}-{ages[-1]}", "--out", str(d)])
@@ -347,6 +351,35 @@ def measure(m, travail):
         echecs += scorecard.main(["--compare", str(ref / nom), str(d / nom), "--tol", str(mes.get("tolerance", 1e-6))])
     print(f"measure : {len(ages) - 1} âges, {echecs} différents de la référence {ref}")
     return 1 if echecs else 0
+
+
+def controle_surfaces(m, travail):
+    """Mi-épaisseur surfx contre la surface de contrôle de l'atlas (`surfaces.controle`), par âge, recalage rigide par ICP
+    (tools/surface_controle.py) : <travail>/<jeu>/controle.tsv."""
+    import surface_controle as sc
+    surf, sub = m["surfaces"], participant(m)
+    cote = surf.get("cote", "L")
+    d = dossier_jeu(m, travail)
+    anat = d / "bids" / "derivatives" / "surfx-surfaces" / f"sub-{sub}"
+    lignes, rc = ["age\tt\trms_mm\tmediane_mm\tp95_mm\trapport_aire\tsommets\tsommets_reference\tsymetrie"], 0
+    for a in m["temps"]["ages"]:
+        pre = anat / f"ses-{a}" / "anat" / f"sub-{sub}_ses-{a}_hemi-{cote}"
+        ref = source_locale(m, travail) / motif(surf["controle"], a, cote=cote)
+        pial, white = Path(f"{pre}_pial.surf.gii"), Path(f"{pre}_white.surf.gii")
+        if not (pial.is_file() and white.is_file() and ref.is_file()):
+            print(f"measure : contrôle, âge {a} : surface absente")
+            rc = 1
+            continue
+        v, f = sc.lire(pial)
+        w, _ = sc.lire(white)
+        rv, rf = sc.lire(ref)
+        c = sc.controle(0.5 * (v + w), f, rv, rf)
+        lignes.append(f"{a}\t{temps_normalise(m, a):.4f}\t{c['rms_mm']:.3f}\t{c['mediane_mm']:.3f}\t{c['p95_mm']:.3f}\t"
+                      f"{c['rapport_aire']:.3f}\t{c['sommets']}\t{c['sommets_reference']}\t{c['symetrie']}")
+        print(f"measure : contrôle, âge {a} : rms {c['rms_mm']:.2f} mm, médiane {c['mediane_mm']:.2f} mm, "
+              f"aire x{c['rapport_aire']:.2f}", flush=True)
+    (d / "controle.tsv").write_text("\n".join(lignes) + "\n")
+    return rc
 
 
 def mesure_contre_dhcp(m, travail, d, scorecard):
