@@ -1088,7 +1088,7 @@ impl Problem {
         let sy = self.smoothed(&self.target, k);
         let stats = |mut d: Vec<f64>| {
             let rms = (d.iter().map(|v| v * v).sum::<f64>() / d.len() as f64).sqrt();
-            d.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            d.sort_by(f64::total_cmp);
             let q = |f: f64| d[((d.len() - 1) as f64 * f).round() as usize];
             [rms, q(0.5), q(0.95), d[d.len() - 1]]
         };
@@ -2169,6 +2169,26 @@ fn main() {
     let sigma = flag("--shift", 1e-3) * ray.abs();
     p.sigma = sigma;
     let mut x = p.equilibrium(&theta, &xs, flag("--relax0", relax as f64) as usize);
+    // --eval-grad : un theta hors du domaine du solveur (croissance quasi nulle d'E125, essai c0021) donne un équilibre
+    // non fini ou non atteint ; la perte de ce point est alors infinie (eval.json, code de sortie 3) au lieu d'un plantage,
+    // pour que la recherche linéaire de tools/trajectory_fit.py recule.
+    if let Some(dir) = opt("--eval-grad") {
+        let r = p.last_residual.1;
+        let max_res = flag("--eval-max-residual", 1e-3);
+        if !equilibrium_ok(&x, r, max_res) {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("eval.json"),
+                format!(
+                    "{{\"loss\": Infinity, \"residual\": {:?}, \"max_residual\": {max_res:e}}}\n",
+                    r
+                ),
+            )
+            .unwrap();
+            println!("eval-grad: équilibre non atteint (|F| {r:e} > {max_res:e}, ou état non fini) : perte infinie");
+            std::process::exit(3);
+        }
+    }
     if args.iter().any(|a| a == "--stress") {
         // Stress at the equilibrium (with --theta-init theta_final.npy and the fitted state as
         // checkpoint: the fitted model), per tetrahedron: Cauchy stress (row-major, model units),
@@ -3448,6 +3468,39 @@ fn main() {
             .collect();
         println!("start loss per level: {}", report.join(", "));
     }
+    // --eval-grad <dir> (E125, mode trajectoire de P07) : perte de la semaine au theta donné (--theta-init), au dernier
+    // niveau avec tous les niveaux cumulés (--level-norm pour garder la normalisation de la chaîne), et gradient de cette
+    // perte par l'adjoint, puis arrêt. Écrit eval.json (perte de forme, régularisation, résidu de l'équilibre),
+    // grad.npy (gradient dans la disposition réduite de theta : a par sommet de surface, puis coefficients des champs) et
+    // x_eq.npy (équilibre). Utiliser --beta 0 (et --alpha 0) : la régularisation est celle des paramètres de trajectoire.
+    if let Some(dir) = opt("--eval-grad") {
+        std::fs::create_dir_all(&dir).unwrap();
+        if cumulative {
+            p.active = if only_last {
+                norm_levels[norm_levels.len() - 1..].to_vec()
+            } else {
+                norm_levels.clone()
+            };
+        }
+        p.set_level(levels.last().unwrap().0);
+        let (le, re, gxe) = p.loss(&x, &theta);
+        let te = Instant::now();
+        let (ge, it, res) = p.gradient(&x, &theta, &gxe, sigma, cg);
+        npy::write_f64(dir.join("grad.npy"), &[ge.len()], &ge).unwrap();
+        let flat: Vec<f64> = x.iter().flatten().copied().collect();
+        npy::write_f64(dir.join("x_eq.npy"), &[x.len(), 3], &flat).unwrap();
+        let json = format!(
+            "{{\"loss\": {le:.12e}, \"reg\": {re:.12e}, \"residual\": {:.3e}, \"cg_iterations\": {it}, \"cg_residual\": {res:.3e}}}\n",
+            p.last_residual.1
+        );
+        std::fs::write(dir.join("eval.json"), json).unwrap();
+        println!(
+            "eval-grad: loss {le:.8e}, reg {re:.3e}, |g| {:.3e}, CG {it} it, {:.1}s",
+            ge.iter().map(|v| v * v).sum::<f64>().sqrt(),
+            te.elapsed().as_secs_f64()
+        );
+        return;
+    }
     // L-BFGS, one run per resolution level (history reset when the loss changes).
     let m = 5;
     let mut hist: Vec<(Vec<f64>, Vec<f64>)> = Vec::new();
@@ -3759,5 +3812,26 @@ fn main() {
     }
     if let Some(path) = save_surface {
         vtk::write_surface(&path, &mesh, &x, &[]).unwrap();
+    }
+}
+
+/// Équilibre utilisable pour --eval-grad : état fini et résidu |F| fini, au plus `max_res`.
+fn equilibrium_ok(x: &[[f64; 3]], residual: f64, max_res: f64) -> bool {
+    residual.is_finite() && residual <= max_res && x.iter().flatten().all(|v| v.is_finite())
+}
+
+#[cfg(test)]
+mod tests_eval {
+    use super::equilibrium_ok;
+
+    #[test]
+    fn equilibre_rejete_nan_et_residu() {
+        let x = vec![[0.0, 1.0, 2.0]; 3];
+        assert!(equilibrium_ok(&x, 1e-5, 1e-3));
+        assert!(!equilibrium_ok(&x, 6.4e-3, 1e-3));
+        assert!(!equilibrium_ok(&x, f64::NAN, 1e-3));
+        let mut y = x.clone();
+        y[1][2] = f64::NAN;
+        assert!(!equilibrium_ok(&y, 1e-5, 1e-3));
     }
 }
