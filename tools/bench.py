@@ -11,8 +11,8 @@ manifeste TOML par jeu (benchmarks/<jeu>.toml ; spécification : docs/benchmark.
   fetch     rapatrie la source Garage (rclone copy) dans <travail>/<jeu>/source, ou reprend la copie locale du manifeste ;
             écrit provenance.json (SHA-256 de chaque fichier, source, commits des outils, manifeste)
   bids      volumes + labels -> BIDS (<travail>/<jeu>/bids) avec la table de labels du manifeste vers les classes surfoxide
-  surfaces  surfaces fournies : index ; sinon commande `surfx run --bids` par âge
-  mesh      commandes `gyroxide mesh` + `gyroxide clean` (résolution relative à la taille du cerveau)
+  surfaces  surfaces fournies : rien ; sinon `surfx run --bids` par âge (hémisphère du manifeste ; $SURFX, PATH ou le clone)
+  mesh      `gyroxide mesh` + `gyroxide clean` à l'âge de départ (`maillage.depart`) ; rien pour un maillage existant
   simulate  commande `bin/lance` de la simulation (jamais exécutée ici : un calcul long attend le message écrit de François)
   measure   mesures par âge (scorecard de `gyroxide eval` ; ligne de référence « âge précédent contre âge » pour un atlas à
             correspondance de sommets) ; comparées à la référence du manifeste s'il y en a une
@@ -25,7 +25,9 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -92,7 +94,7 @@ def verifier(m):
         raise ManifesteInvalide("ni surfaces fournies ni [donnees] volumes : rien à mailler")
     labels = m.get("labels", {})
     if labels:
-        inconnues = set(labels.values()) - set(CLASSES_SURFOXIDE)
+        inconnues = {v for v in labels.values() if not (isinstance(v, int) and 0 <= v <= 19)} - set(CLASSES_SURFOXIDE)
         if inconnues:
             raise ManifesteInvalide(f"[labels] classes inconnues de surfoxide : {sorted(inconnues)}")
     if m["jeu"]["statut"] == "valide" and "volumes" in m["donnees"] and not labels:
@@ -128,7 +130,8 @@ def remapper(volume, table, affine):
     x = (affine[0, :3] @ ijk + affine[0, 3]).reshape(volume.shape)
     gauche = x < x[cerveau].mean()
     for src, classe in table.items():
-        code, sel = CLASSES_SURFOXIDE[classe], volume == src
+        # un entier : code BOUNTI-19 donné tel quel (atlas déjà latéralisé) ; un nom : classe, côté par le plan médian
+        code, sel = (classe if isinstance(classe, int) else CLASSES_SURFOXIDE[classe]), volume == src
         if isinstance(code, tuple):
             out[sel & gauche], out[sel & ~gauche] = code
         else:
@@ -169,6 +172,19 @@ def provenance(m, dossier):
 
 
 # --- étapes ---------------------------------------------------------------------------------------------------------
+def participant(m):
+    """Label BIDS du jeu (alphanumérique : « macaque-onprc » -> « macaqueonprc »)."""
+    return re.sub(r"[^A-Za-z0-9]", "", m["jeu"]["nom"])
+
+
+def surfx():
+    """Exécutable surfx : $SURFX, sinon PATH, sinon le clone de la suite."""
+    for c in (os.environ.get("SURFX"), shutil.which("surfx"), str(Path.home() / "Exp/oxide/surfoxide/target/release/surfx")):
+        if c and Path(c).is_file():
+            return c
+    sys.exit("surfx introuvable : définir SURFX ou compiler surfoxide (cargo build --release -p surfx)")
+
+
 def dossier_jeu(m, travail):
     return Path(travail) / m["jeu"]["nom"]
 
@@ -186,23 +202,28 @@ def source_locale(m, travail):
 def commandes(m, travail, machine):
     """Commandes des étapes surfaces, mesh et simulate (texte), par âge : ce que le benchmark exécutera, ou fera lancer."""
     d = dossier_jeu(m, travail)
-    jeu = m["jeu"]["nom"]
+    jeu, sub = m["jeu"]["nom"], participant(m)
     out = {"surfaces": [], "mesh": [], "simulate": []}
     surf = m.get("surfaces", {})
     if not surf.get("fournies"):
         for a in m["temps"]["ages"]:
-            out["surfaces"].append(f"surfx run --bids {d / 'bids'} --participant {jeu} --session {a}")
-    a0 = m["temps"]["ages"][0]
+            out["surfaces"].append(f"surfx run --bids {d / 'bids'} --participant {sub} --session {a} --hemi {surf.get('cote', 'L')}")
     res = m.get("maillage", {})
+    a0 = res.get("depart", m["temps"]["ages"][0])
     cote = surf.get("cote", "L")
     if res.get("nom"):
         out["mesh"].append(f"# maillage existant : data/meshes/{res['nom']} (rien à construire)")
     else:
-        out["mesh"].append(f"gyroxide mesh --bids {d / 'bids'} --participant {jeu} --session {a0} --hemi {cote}"
+        out["mesh"].append(f"gyroxide mesh --bids {d / 'bids'} --participant {sub} --session {a0} --hemi {cote}"
                            + (f" --switches {res['switches']}" if res.get("switches") else ""))
-        out["mesh"].append(f"gyroxide clean <maillage {a0}>")
+        anat = d / "bids" / "derivatives" / "gyroxide" / f"sub-{sub}" / f"ses-{a0}" / "anat"
+        pre = f"sub-{sub}_ses-{a0}_hemi-{cote}"
+        out["mesh"].append(f"gyroxide clean {anat / (pre + '_desc-tetgen_tet.vtu')} {anat / (pre + '_desc-clean_tet.vtu')}")
     cmd = m.get("simulation", {}).get("commande")
     if cmd:
+        # gabarit : {gyroxide} (compilé dans le worktree du calcul), {bids}, {participant}, {age0}, {cote}
+        cmd = cmd.format(gyroxide="cargo run --release -p gyroxide-cli --", bids=d / "bids", participant=sub, age0=a0,
+                         cote=cote)
         out["simulate"].append(f"bin/lance {machine} oxide/gyroxide -b <branche> --nom bench-{jeu} "
                                f"--vers garage:dev-oxide/bench/{jeu}/calculs -- {shlex.quote(cmd)}")
     else:
@@ -245,7 +266,7 @@ def bids(m, travail):
         print("bids : surfaces fournies, rien à convertir")
         return 0
     src, d = source_locale(m, travail), dossier_jeu(m, travail) / "bids"
-    table, jeu = table_labels(m), m["jeu"]["nom"]
+    table, jeu = table_labels(m), participant(m)
     for a in m["temps"]["ages"]:
         anat = d / f"sub-{jeu}" / f"ses-{a}" / "anat"
         seg = d / "derivatives" / "medx-bounti" / f"sub-{jeu}" / f"ses-{a}" / "anat"
@@ -259,6 +280,48 @@ def bids(m, travail):
     return 0
 
 
+def surfaces(m, travail):
+    """Surfaces blanche et piale par âge : `surfx run --bids` (hémisphère du manifeste), journal par âge ; rien si les
+    surfaces sont fournies. Un échec n'arrête pas les autres âges (code de retour 1 à la fin)."""
+    surf = m.get("surfaces", {})
+    if surf.get("fournies"):
+        print("surfaces : fournies par le jeu")
+        return 0
+    d, sub, cote = dossier_jeu(m, travail), participant(m), surf.get("cote", "L")
+    exe, rc = surfx(), 0
+    (d / "journaux").mkdir(parents=True, exist_ok=True)
+    for a in m["temps"]["ages"]:
+        with open(d / "journaux" / f"surfx_{a}.log", "w") as log:
+            r = subprocess.run([exe, "run", "--bids", str(d / "bids"), "--participant", sub, "--session", str(a),
+                                "--hemi", cote], stdout=log, stderr=subprocess.STDOUT).returncode
+        print(f"surfaces : âge {a} : {'ok' if r == 0 else f'échec {r}'}", flush=True)
+        rc |= int(r != 0)
+    return rc
+
+
+def gyroxide_exe():
+    """Exécutable gyroxide : $GYROXIDE, sinon celui de ce dépôt (target/release), sinon PATH."""
+    for c in (os.environ.get("GYROXIDE"), str(ROOT / "target/release/gyroxide"), shutil.which("gyroxide")):
+        if c and Path(c).is_file():
+            return c
+    sys.exit("gyroxide introuvable : définir GYROXIDE ou compiler (cargo build --release -p gyroxide-cli)")
+
+
+def mesh(m, travail):
+    """Maillage de départ : `gyroxide mesh` puis `gyroxide clean` (commandes de `commandes`), rien pour un maillage existant."""
+    cmds = commandes(m, travail, "")["mesh"]
+    if cmds[0].startswith("#"):
+        print(f"mesh : {cmds[0][2:]}")
+        return 0
+    exe = gyroxide_exe()
+    for c in cmds:
+        r = subprocess.run([exe] + shlex.split(c)[1:]).returncode
+        if r:
+            print(f"mesh : échec {r} : {c}")
+            return 1
+    return 0
+
+
 def measure(m, travail):
     """Mesures par âge. Atlas à correspondance de sommets au format dHCP : ligne de référence de `gyroxide eval
     --persistence` (âge précédent contre âge), comparée à la référence du manifeste (`mesure.reference`)."""
@@ -267,6 +330,8 @@ def measure(m, travail):
     mes = m.get("mesure", {})
     d = dossier_jeu(m, travail) / "mesures"
     d.mkdir(parents=True, exist_ok=True)
+    if mes.get("cible") == "atlas_dhcp":
+        return mesure_contre_dhcp(m, travail, d, scorecard)
     if mes.get("ligne_reference") != "persistence":
         print("measure : pas de ligne de référence pour ce jeu (mesure des simulations : après simulate)")
         return 0
@@ -282,6 +347,28 @@ def measure(m, travail):
         echecs += scorecard.main(["--compare", str(ref / nom), str(d / nom), "--tol", str(mes.get("tolerance", 1e-6))])
     print(f"measure : {len(ages) - 1} âges, {echecs} différents de la référence {ref}")
     return 1 if echecs else 0
+
+
+def mesure_contre_dhcp(m, travail, d, scorecard):
+    """Surfaces piales produites par surfx (jeu humain en SG, sans correspondance de sommets avec dHCP) contre l'atlas dHCP de
+    la même semaine : grandeurs intrinsèques seulement (aire, IG, profondeur, indice de plissement, bandes de courbure),
+    `gyroxide eval <pial> --week SG --units mm`, masque du cortex de surfx."""
+    if m["temps"]["unite"] != "SG":
+        print("measure : cible atlas_dhcp réservée aux jeux en SG")
+        return 1
+    sub, cote = participant(m), m.get("surfaces", {}).get("cote", "L")
+    anat = dossier_jeu(m, travail) / "bids" / "derivatives" / "surfx-surfaces" / f"sub-{sub}"
+    rc = 0
+    for a in [a for a in m["temps"]["ages"] if a in scorecard.WEEKS]:
+        p = anat / f"ses-{a}" / "anat" / f"sub-{sub}_ses-{a}_hemi-{cote}_pial.surf.gii"
+        cx = p.with_name(f"sub-{sub}_ses-{a}_hemi-{cote}_cortex.shape.gii")
+        if not p.is_file():
+            print(f"measure : âge {a} : {p} absent (étape surfaces)")
+            rc = 1
+            continue
+        rc |= scorecard.main([str(p), "--week", str(a), "--units", "mm", "--cortex-mask", str(cx), "--label",
+                              m["jeu"]["nom"], "--out", str(d / f"{m['jeu']['nom']}_sg{a}.json")])
+    return rc
 
 
 COLONNES = [("dev_rigid_mm", "s50", "rms"), ("dev_rigid_mm", "vertex", "rms"), ("curvature_corr",),
@@ -350,7 +437,11 @@ def main(argv=None):
                 fetch(m, args.travail)
             elif e == "bids":
                 rc |= bids(m, args.travail)
-            elif e in ("surfaces", "mesh", "simulate"):
+            elif e == "surfaces":
+                rc |= surfaces(m, args.travail)
+            elif e == "mesh":
+                rc |= mesh(m, args.travail)
+            elif e == "simulate":
                 for c in commandes(m, args.travail, args.machine)[e]:
                     print(f"[{e}] {c}")
             elif e == "measure":

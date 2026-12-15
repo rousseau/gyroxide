@@ -18,14 +18,14 @@ fetch -> bids -> surfaces -> mesh -> simulate -> measure -> report
 | `plan` | affiche âges, temps normalisé, sources et commandes ; ne lit ni n'écrit rien | fait |
 | `fetch` | `rclone copy` de la source Garage dans `<travail>/<jeu>/source` (ou copie locale du manifeste) ; `provenance.json` | fait |
 | `bids` | volumes + labels -> BIDS ; labels du jeu -> BOUNTI-19 (`derivatives/medx-bounti/…_desc-bounti_dseg.nii.gz`) | fait (testé sans données) |
-| `surfaces` | surfaces fournies : rien ; sinon `surfx run --bids` par âge | commandes affichées |
-| `mesh` | `gyroxide mesh` + `clean` à l'âge de départ, résolution relative à la taille du cerveau | commandes affichées |
+| `surfaces` | surfaces fournies : rien ; sinon `surfx run --bids` par âge (journal par âge) | fait (E131) |
+| `mesh` | `gyroxide mesh` + `clean` à l'âge de départ (`maillage.depart`) | fait (E131) |
 | `simulate` | commande `bin/lance` de la simulation (jamais exécutée par le benchmark) | commande affichée |
-| `measure` | scorecard de `gyroxide eval` par âge ; ligne de référence ; comparaison à une référence | fait pour dHCP |
+| `measure` | scorecard de `gyroxide eval` par âge ; ligne de référence ; comparaison à une référence ; `cible = "atlas_dhcp"` : surfaces du jeu contre l'atlas dHCP de la même semaine (grandeurs intrinsèques) | fait (dHCP, CRL) |
 | `report` | `rapport.tsv` par jeu et âge ; `--envoi` : copie sur `garage:dev-oxide/bench/<jeu>/` | fait |
 
-Les étapes `surfaces`, `mesh` et `simulate` ne font qu'afficher leurs commandes dans E130 : elles seront exécutées et
-réglées jeu par jeu (E131 à E134), où l'on verra ce que chaque atlas demande (labels, résolution, temps). Une simulation est
+`surfaces` et `mesh` s'exécutent depuis E131 (surfx : `$SURFX`, PATH ou le clone de la suite ; gyroxide : `$GYROXIDE` ou
+`target/release`). `simulate` ne fait qu'afficher sa commande. Une simulation est
 un calcul long : elle passe par la file (`bin/lance`) et attend le message écrit de François.
 
 ```
@@ -91,7 +91,8 @@ c'est t = (SG − 21) / 15, la normalisation de la chaîne et du mode trajectoir
 classes : `fond`, `lcs`, `cortex`, `substance_blanche`, `ventricule_lateral`, `cavum`, `tronc`, `cervelet`, `vermis`,
 `noyaux_gris`, `thalamus`, `troisieme_ventricule`, `quatrieme_ventricule`. Une classe latéralisée (LCS, cortex, substance
 blanche, ventricule latéral, noyaux gris, thalamus) prend le côté de chaque voxel par rapport au plan médian (x RAS du centre
-des voxels étiquetés), pour les atlas dont les labels ne distinguent pas les hémisphères. Un label absent de la table va au fond.
+des voxels étiquetés), pour les atlas dont les labels ne distinguent pas les hémisphères. Une valeur entière (0 à 19) est un code
+BOUNTI-19 donné tel quel, pour un atlas déjà latéralisé (CRL). Un label absent de la table va au fond.
 
 **Provenance.** `provenance.json` : source, copie, date UTC, SHA-256 du manifeste et de chaque fichier d'entrée, commits de
 gyroxide et de surfoxide. Envoyée sur Garage avec les mesures et le rapport.
@@ -103,7 +104,7 @@ gyroxide et de surfoxide. Envoyée sur Garage avec les mesures et le rapport.
 | manifeste | jeu | unité, âges | source | statut |
 |---|---|---|---|---|
 | `dhcp.toml` | atlas de surfaces dHCP (242 sujets) | SG 21–36 | `garage:atlas/fetal/dhcp-fetal-surface/atlas` | valide |
-| `crl.toml` | atlas CRL2025 v2.1, T2w + labels | SG 21–37 | `garage:fetal-crl2025/derivatives/crl2025-t2w-atlas` | brouillon (E131) |
+| `crl.toml` | atlas CRL2025 v2.1, T2w + labels | SG 21–37 | `garage:fetal-crl2025/derivatives/crl2025-t2w-atlas` | valide (E131) |
 | `macaque-onprc.toml` | macaque rhésus ONPRC 2.0 | JG 85–155 (7 âges) | `garage:atlas/animal/onprc-fetal-macaque-2.0` | brouillon (E132) |
 | `furet-ohsu.toml` | furet OHSU | JPN 8–38 (6 âges) | `garage:atlas/animal/ohsu-ferret` | brouillon (E133) |
 | `babofet.toml` | Babofet, babouin fœtal longitudinal | JG 92–155 (premier sujet) | `garage:animal-baboon-fetal` | brouillon (E134) |
@@ -113,6 +114,28 @@ gyroxide et de surfoxide. Envoyée sur Garage avec les mesures et le rapport.
 `gyroxide bench benchmarks/dhcp.toml --etapes fetch,measure,report` : 352 fichiers d'entrée hachés ; ligne de référence
 « atlas SG w − 1 contre SG w » pour SG 22 à 36, **identique à `reference/scorecard/persistence_sg<w>.json`** (37 grandeurs par
 semaine, écart relatif maximal 0) ; `rapport.tsv` de 15 lignes. Durée : 1 min 43 s.
+
+## CRL (E131, 15 décembre 2026, PGX)
+
+`gyroxide bench benchmarks/crl.toml --etapes fetch,bids,surfaces,mesh,measure,report` : 67 fichiers (32 Mo) ; segmentation des
+tissus (latéralisée, 0,8 mm) -> BOUNTI-19, codes donnés tels quels ; `surfx run` hémisphère gauche sur les 17 semaines : **toutes
+de genre 0, contrat respecté** (4 s à SG 21, 133 s à SG 37 ; épaisseur moyenne 1,6 à 1,8 mm) ; maillage de départ SG 21 : 29 679
+nœuds, 126 457 tétraèdres, dièdres 2,2–169°, aucun tétraèdre plat (`clean` sans effet).
+
+Surfaces piales CRL contre l'atlas dHCP de la même semaine (rapports CRL / dHCP, grandeurs intrinsèques) :
+
+| SG | 21 | 24 | 27 | 30 | 33 | 36 |
+|---|---|---|---|---|---|---|
+| aire | 0,94 | 1,23 | 1,30 | 1,32 | 1,53 | 1,89 |
+| indice de gyrification | 1,11 | 1,12 | 1,16 | 1,20 | 1,32 | 1,55 |
+| profondeur des plis | 1,67 | 1,42 | 1,14 | 0,85 | 0,71 | 0,71 |
+
+L'écart croît avec l'âge : la surface CRL est plus grande et plus plissée que l'atlas dHCP au-delà de SG 24, avec des plis moins
+profonds après SG 29. Deux atlas de populations, de reconstructions et de moyennages différents (l'atlas de surfaces dHCP est une
+moyenne de surfaces, qui lisse les plis fins ; le CRL est une moyenne d'images segmentée). Ce n'est donc pas une erreur de la
+chaîne, mais une limite de toute comparaison entre atlas : le benchmark mesurera chaque simulation contre **son** atlas.
+
+Simulation (non lancée, calcul long) : `[simulation] commande` du manifeste, par `bin/lance` (voir `--etapes simulate`).
 
 ## Reste à faire
 
