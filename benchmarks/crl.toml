@@ -1,0 +1,27 @@
+# Atlas fœtal CRL2025 (v2.1), T2w et labels : E131. Table de labels à établir (T2WAtlas_labelkey-region.txt).
+[jeu]
+nom = "crl"
+espece = "humain"
+description = "Atlas fœtal CRL2025 v2.1 (Computational Radiology Lab, Boston), T2w et labels, 21 à 37 SG"
+statut = "brouillon"
+licence = "à vérifier (Harvard Dataverse, doi:10.7910/DVN/A7YSH7 pour la v1)"
+
+[temps]
+unite = "SG"
+ages = [21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37]
+debut = 21
+fin = 37
+
+[donnees]
+source = "garage:fetal-crl2025/derivatives/crl2025-t2w-atlas"
+
+[donnees.volumes]
+t2w = "GA{age}/t2w_GA{age}_atlas.nii.gz"
+labels = "GA{age}/t2w_GA{age}_tissue.nii.gz"
+
+[surfaces]
+fournies = false
+cote = "L"
+
+[labels]
+# à remplir (E131) : label de t2w_GA{age}_tissue -> classe surfoxide

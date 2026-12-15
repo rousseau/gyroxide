@@ -1,0 +1,364 @@
+#!/usr/bin/env python3
+"""Benchmark de gyroxide : une chaîne unique pour tous les jeux (atlas dHCP, CRL, macaque, furet, Babofet…), décrite par un
+manifeste TOML par jeu (benchmarks/<jeu>.toml ; spécification : docs/benchmark.md). `gyroxide bench` appelle ce script.
+
+    python3 tools/bench.py <manifeste.toml> [--etapes plan,fetch,bids,surfaces,mesh,simulate,measure,report]
+        [--travail <dossier>] [--machine pgx] [--envoi]
+    python3 tools/bench.py --verifier benchmarks/*.toml
+
+Étapes (dans cet ordre ; défaut : plan) :
+  plan      affiche le plan du jeu (âges, temps normalisé, sources, commandes des étapes) ; ne lit ni n'écrit rien
+  fetch     rapatrie la source Garage (rclone copy) dans <travail>/<jeu>/source, ou reprend la copie locale du manifeste ;
+            écrit provenance.json (SHA-256 de chaque fichier, source, commits des outils, manifeste)
+  bids      volumes + labels -> BIDS (<travail>/<jeu>/bids) avec la table de labels du manifeste vers les classes surfoxide
+  surfaces  surfaces fournies : index ; sinon commande `surfx run --bids` par âge
+  mesh      commandes `gyroxide mesh` + `gyroxide clean` (résolution relative à la taille du cerveau)
+  simulate  commande `bin/lance` de la simulation (jamais exécutée ici : un calcul long attend le message écrit de François)
+  measure   mesures par âge (scorecard de `gyroxide eval` ; ligne de référence « âge précédent contre âge » pour un atlas à
+            correspondance de sommets) ; comparées à la référence du manifeste s'il y en a une
+  report    tableau TSV par âge (<travail>/<jeu>/rapport.tsv) ; --envoi copie <travail>/<jeu> (hors source) sur Garage
+
+Temps : t = (âge - âge_0) / (âge_1 - âge_0), âge_0 et âge_1 les bornes `temps.debut`, `temps.fin` du manifeste, dans l'unité
+du jeu (SG, JG jours de gestation, JPN jours postnatals) ; pour dHCP (SG 21 à 36), c'est t = (SG - 21) / 15 de la chaîne.
+"""
+import argparse
+import hashlib
+import json
+import os
+import shlex
+import subprocess
+import sys
+import tomllib
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+UNITES = {"SG": "semaines de gestation", "JG": "jours de gestation", "JPN": "jours postnatals"}
+ETAPES = ["plan", "fetch", "bids", "surfaces", "mesh", "simulate", "measure", "report"]
+STATUTS = {"valide", "brouillon"}
+# Cible des tables de labels : la segmentation d'entrée de `surfx run --bids` (BOUNTI-19, table `bounti19` de
+# surfoxide-mask), `derivatives/medx-bounti/sub-X/ses-Y/anat/sub-X_ses-Y_desc-bounti_dseg.nii.gz`. Une classe latéralisée
+# donne (gauche, droite) ; le côté de chaque voxel est pris par rapport au plan médian x = centre du cerveau (repère RAS :
+# gauche du côté des x plus petits), pour les atlas dont les labels ne distinguent pas les hémisphères.
+CLASSES_SURFOXIDE = {
+    "fond": 0, "lcs": (1, 2), "cortex": (3, 4), "substance_blanche": (5, 6), "ventricule_lateral": (7, 8),
+    "cavum": 9, "tronc": 10, "cervelet": 11, "vermis": 13, "noyaux_gris": (14, 15), "thalamus": (16, 17),
+    "troisieme_ventricule": 18, "quatrieme_ventricule": 19,
+}
+
+
+class ManifesteInvalide(ValueError):
+    pass
+
+
+# --- manifeste ------------------------------------------------------------------------------------------------------
+def lire(path):
+    with open(path, "rb") as f:
+        m = tomllib.load(f)
+    m["_chemin"] = str(Path(path).resolve())
+    verifier(m)
+    return m
+
+
+def verifier(m):
+    """Lève ManifesteInvalide si le manifeste est incomplet ou incohérent ; un manifeste « brouillon » peut laisser vides
+    la table de labels et la référence."""
+    def exiger(d, cles, ou):
+        for k in cles:
+            if k not in d or d[k] in ("", None):
+                raise ManifesteInvalide(f"{ou} : champ « {k} » manquant")
+
+    for s in ("jeu", "temps", "donnees"):
+        if s not in m:
+            raise ManifesteInvalide(f"section [{s}] manquante")
+    exiger(m["jeu"], ("nom", "espece", "statut", "licence"), "[jeu]")
+    if m["jeu"]["statut"] not in STATUTS:
+        raise ManifesteInvalide(f"[jeu] statut « {m['jeu']['statut']} » : attendu {sorted(STATUTS)}")
+    exiger(m["temps"], ("unite", "ages"), "[temps]")
+    t = m["temps"]
+    if t["unite"] not in UNITES:
+        raise ManifesteInvalide(f"[temps] unite « {t['unite']} » : attendu {sorted(UNITES)}")
+    ages = t["ages"]
+    if len(ages) < 2 or list(ages) != sorted(set(ages)):
+        raise ManifesteInvalide("[temps] ages : au moins deux âges, croissants et distincts")
+    debut, fin = t.get("debut", ages[0]), t.get("fin", ages[-1])
+    if not debut < fin or ages[0] < debut or ages[-1] > fin:
+        raise ManifesteInvalide("[temps] debut < fin, et les âges entre les deux")
+    exiger(m["donnees"], ("source",), "[donnees]")
+    if not str(m["donnees"]["source"]).startswith("garage:"):
+        raise ManifesteInvalide("[donnees] source : un chemin garage:…")
+    surf = m.get("surfaces", {})
+    if not surf.get("fournies") and "volumes" not in m["donnees"]:
+        raise ManifesteInvalide("ni surfaces fournies ni [donnees] volumes : rien à mailler")
+    labels = m.get("labels", {})
+    if labels:
+        inconnues = set(labels.values()) - set(CLASSES_SURFOXIDE)
+        if inconnues:
+            raise ManifesteInvalide(f"[labels] classes inconnues de surfoxide : {sorted(inconnues)}")
+    if m["jeu"]["statut"] == "valide" and "volumes" in m["donnees"] and not labels:
+        raise ManifesteInvalide("jeu « valide » à volumes sans table [labels]")
+    return True
+
+
+def temps_normalise(m, age):
+    t = m["temps"]
+    debut, fin = t.get("debut", t["ages"][0]), t.get("fin", t["ages"][-1])
+    return (age - debut) / (fin - debut)
+
+
+def motif(gabarit, age, **kw):
+    """Remplace {age} (et {cote}, {participant}…) dans un gabarit de nom de fichier."""
+    return gabarit.format(age=age, **kw)
+
+
+def table_labels(m):
+    """Table {label source (int) : classe surfoxide} ; les labels absents vont au fond."""
+    return {int(k): v for k, v in m.get("labels", {}).items()}
+
+
+def remapper(volume, table, affine):
+    """Labels source -> BOUNTI-19 ; tout label absent de la table -> 0 (fond). Classes latéralisées : côté par le plan
+    médian, x (RAS) du centre des voxels non nuls."""
+    import numpy as np
+    out = np.zeros(volume.shape, dtype=np.int16)
+    cerveau = volume != 0
+    if not cerveau.any():
+        return out
+    ijk = np.indices(volume.shape).reshape(3, -1)
+    x = (affine[0, :3] @ ijk + affine[0, 3]).reshape(volume.shape)
+    gauche = x < x[cerveau].mean()
+    for src, classe in table.items():
+        code, sel = CLASSES_SURFOXIDE[classe], volume == src
+        if isinstance(code, tuple):
+            out[sel & gauche], out[sel & ~gauche] = code
+        else:
+            out[sel] = code
+    return out
+
+
+# --- provenance -----------------------------------------------------------------------------------------------------
+def sha256(path, bloc=1 << 20):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while b := f.read(bloc):
+            h.update(b)
+    return h.hexdigest()
+
+
+def commit(depot):
+    try:
+        return subprocess.run(["git", "-C", str(depot), "rev-parse", "HEAD"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return None
+
+
+def provenance(m, dossier):
+    fichiers = sorted(p for p in Path(dossier).rglob("*") if p.is_file())
+    return {
+        "jeu": m["jeu"]["nom"],
+        "source": m["donnees"]["source"],
+        "copie": str(dossier),
+        "date_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "manifeste": {"chemin": m["_chemin"], "sha256": sha256(m["_chemin"])},
+        "commits": {"gyroxide": commit(ROOT),
+                    "surfoxide": next((c for c in map(commit, (ROOT.parent / "surfoxide", Path.home() / "Exp/oxide/surfoxide"))
+                                       if c), None)},
+        "fichiers": {str(p.relative_to(dossier)): sha256(p) for p in fichiers},
+    }
+
+
+# --- étapes ---------------------------------------------------------------------------------------------------------
+def dossier_jeu(m, travail):
+    return Path(travail) / m["jeu"]["nom"]
+
+
+def source_locale(m, travail):
+    loc = m["donnees"].get("local")
+    if loc:
+        p = Path(os.path.expandvars(loc)).expanduser()
+        p = p if p.is_absolute() else ROOT / p
+        if p.is_dir():
+            return p
+    return dossier_jeu(m, travail) / "source"
+
+
+def commandes(m, travail, machine):
+    """Commandes des étapes surfaces, mesh et simulate (texte), par âge : ce que le benchmark exécutera, ou fera lancer."""
+    d = dossier_jeu(m, travail)
+    jeu = m["jeu"]["nom"]
+    out = {"surfaces": [], "mesh": [], "simulate": []}
+    surf = m.get("surfaces", {})
+    if not surf.get("fournies"):
+        for a in m["temps"]["ages"]:
+            out["surfaces"].append(f"surfx run --bids {d / 'bids'} --participant {jeu} --session {a}")
+    a0 = m["temps"]["ages"][0]
+    res = m.get("maillage", {})
+    cote = surf.get("cote", "L")
+    if res.get("nom"):
+        out["mesh"].append(f"# maillage existant : data/meshes/{res['nom']} (rien à construire)")
+    else:
+        out["mesh"].append(f"gyroxide mesh --bids {d / 'bids'} --participant {jeu} --session {a0} --hemi {cote}"
+                           + (f" --switches {res['switches']}" if res.get("switches") else ""))
+        out["mesh"].append(f"gyroxide clean <maillage {a0}>")
+    cmd = m.get("simulation", {}).get("commande")
+    if cmd:
+        out["simulate"].append(f"bin/lance {machine} oxide/gyroxide -b <branche> --nom bench-{jeu} "
+                               f"--vers garage:dev-oxide/bench/{jeu}/calculs -- {shlex.quote(cmd)}")
+    else:
+        out["simulate"].append("# simulation à définir : [simulation] commande du manifeste")
+    return out
+
+
+def plan(m, travail, machine):
+    t = m["temps"]
+    lignes = [f"jeu {m['jeu']['nom']} ({m['jeu']['espece']}, {m['jeu']['statut']}) : {m['jeu'].get('description', '')}",
+              f"source {m['donnees']['source']} ; copie locale {source_locale(m, travail)}",
+              f"âges ({UNITES[t['unite']]}) : " + ", ".join(f"{a} (t = {temps_normalise(m, a):.4f})" for a in t["ages"]),
+              "surfaces : " + ("fournies" if m.get("surfaces", {}).get("fournies") else "surfx run --bids")]
+    for etape, cmds in commandes(m, travail, machine).items():
+        for c in cmds:
+            lignes.append(f"[{etape}] {c}")
+    return "\n".join(lignes)
+
+
+def fetch(m, travail):
+    src = source_locale(m, travail)
+    if not src.is_dir() or not any(src.iterdir()):
+        src.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["rclone", "copy", m["donnees"]["source"], str(src)], check=True)
+    d = dossier_jeu(m, travail)
+    d.mkdir(parents=True, exist_ok=True)
+    prov = provenance(m, src)
+    (d / "provenance.json").write_text(json.dumps(prov, indent=1, ensure_ascii=False) + "\n")
+    print(f"fetch : {len(prov['fichiers'])} fichiers, provenance {d / 'provenance.json'}")
+    return prov
+
+
+def bids(m, travail):
+    """Volumes + labels -> BIDS : sub-<jeu>/ses-<âge>/anat/sub-<jeu>_ses-<âge>_T2w.nii.gz et la segmentation BOUNTI-19
+    derivatives/medx-bounti/…/sub-<jeu>_ses-<âge>_desc-bounti_dseg.nii.gz, entrée de `surfx run --bids`."""
+    import nibabel as nib
+    import numpy as np
+    vol = m["donnees"].get("volumes")
+    if not vol:
+        print("bids : surfaces fournies, rien à convertir")
+        return 0
+    src, d = source_locale(m, travail), dossier_jeu(m, travail) / "bids"
+    table, jeu = table_labels(m), m["jeu"]["nom"]
+    for a in m["temps"]["ages"]:
+        anat = d / f"sub-{jeu}" / f"ses-{a}" / "anat"
+        seg = d / "derivatives" / "medx-bounti" / f"sub-{jeu}" / f"ses-{a}" / "anat"
+        anat.mkdir(parents=True, exist_ok=True)
+        seg.mkdir(parents=True, exist_ok=True)
+        nib.save(nib.load(src / motif(vol["t2w"], a)), anat / f"sub-{jeu}_ses-{a}_T2w.nii.gz")
+        lab = nib.load(src / motif(vol["labels"], a))
+        out = remapper(np.rint(lab.get_fdata()).astype(int), table, lab.affine)
+        nib.save(nib.Nifti1Image(out, lab.affine), seg / f"sub-{jeu}_ses-{a}_desc-bounti_dseg.nii.gz")
+    print(f"bids : {len(m['temps']['ages'])} séances dans {d}")
+    return 0
+
+
+def measure(m, travail):
+    """Mesures par âge. Atlas à correspondance de sommets au format dHCP : ligne de référence de `gyroxide eval
+    --persistence` (âge précédent contre âge), comparée à la référence du manifeste (`mesure.reference`)."""
+    sys.path.insert(0, str(ROOT / "tools"))
+    import scorecard
+    mes = m.get("mesure", {})
+    d = dossier_jeu(m, travail) / "mesures"
+    d.mkdir(parents=True, exist_ok=True)
+    if mes.get("ligne_reference") != "persistence":
+        print("measure : pas de ligne de référence pour ce jeu (mesure des simulations : après simulate)")
+        return 0
+    ages = m["temps"]["ages"]
+    rc = scorecard.main(["--persistence", "--atlas-dir", str(source_locale(m, travail)), "--weeks",
+                         f"{ages[1]}-{ages[-1]}", "--out", str(d)])
+    if rc or not mes.get("reference"):
+        return rc
+    ref = ROOT / mes["reference"]
+    echecs = 0
+    for a in ages[1:]:
+        nom = motif(mes.get("fichier", "persistence_sg{age}.json"), a)
+        echecs += scorecard.main(["--compare", str(ref / nom), str(d / nom), "--tol", str(mes.get("tolerance", 1e-6))])
+    print(f"measure : {len(ages) - 1} âges, {echecs} différents de la référence {ref}")
+    return 1 if echecs else 0
+
+
+COLONNES = [("dev_rigid_mm", "s50", "rms"), ("dev_rigid_mm", "vertex", "rms"), ("curvature_corr",),
+            ("fold_depth_mm", "ratio"), ("area_mm2", "ratio"), ("gi", "ratio"), ("folding_index", "ratio"),
+            ("thickness_mm", "ratio"), ("diagnostics", "n_inverted")]
+
+
+def valeur(metrics, chemin):
+    v = metrics
+    for k in chemin:
+        if not isinstance(v, dict) or k not in v:
+            return None
+        v = v[k]
+    return v
+
+
+def report(m, travail, envoi=False):
+    d = dossier_jeu(m, travail)
+    cartes = sorted((d / "mesures").glob("*.json")) if (d / "mesures").is_dir() else []
+    lignes = ["jeu\tunite\tage\tt\tlabel\t" + "\t".join(".".join(c) for c in COLONNES)]
+    for f in cartes:
+        c = json.loads(f.read_text())
+        age = c.get("week", c.get("age"))
+        vals = ["" if (x := valeur(c["metrics"], col)) is None else f"{x:.6g}" for col in COLONNES]
+        lignes.append(f"{m['jeu']['nom']}\t{m['temps']['unite']}\t{age}\t{temps_normalise(m, age):.4f}\t{c.get('label', '')}\t"
+                      + "\t".join(vals))
+    (d / "rapport.tsv").write_text("\n".join(lignes) + "\n")
+    print(f"report : {len(cartes)} lignes, {d / 'rapport.tsv'}")
+    if envoi:
+        dest = f"garage:dev-oxide/bench/{m['jeu']['nom']}"
+        subprocess.run(["rclone", "copy", str(d), dest, "--exclude", "source/**"], check=True)
+        print(f"report : envoyé dans {dest}")
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+                                 prog="gyroxide bench")
+    ap.add_argument("manifestes", nargs="+", help="manifeste(s) TOML (benchmarks/<jeu>.toml)")
+    ap.add_argument("--etapes", default="plan", help=f"étapes, séparées par des virgules, parmi {','.join(ETAPES)}")
+    ap.add_argument("--travail", default=os.environ.get("OXIDE_BENCH", str(Path.home() / "scratch/oxide-bench-jeux")),
+                    help="dossier de travail local (défaut : $OXIDE_BENCH ou ~/scratch/oxide-bench-jeux)")
+    ap.add_argument("--machine", default=os.environ.get("OXIDE_MACHINE", "pgx"), help="machine de la simulation (bin/lance)")
+    ap.add_argument("--envoi", action="store_true", help="report : copie les sorties sur garage:dev-oxide/bench/<jeu>")
+    ap.add_argument("--verifier", action="store_true", help="vérifie les manifestes et s'arrête")
+    args = ap.parse_args(argv)
+    try:
+        ms = [lire(p) for p in args.manifestes]
+    except ManifesteInvalide as e:
+        print(f"manifeste invalide : {e}", file=sys.stderr)
+        return 2
+    if args.verifier:
+        for m in ms:
+            print(f"{m['_chemin']} : valide ({m['jeu']['statut']})")
+        return 0
+    etapes = args.etapes.split(",")
+    inconnues = set(etapes) - set(ETAPES)
+    if inconnues:
+        ap.error(f"étapes inconnues : {sorted(inconnues)}")
+    rc = 0
+    for m in ms:
+        for e in [x for x in ETAPES if x in etapes]:
+            if e == "plan":
+                print(plan(m, args.travail, args.machine))
+            elif e == "fetch":
+                fetch(m, args.travail)
+            elif e == "bids":
+                rc |= bids(m, args.travail)
+            elif e in ("surfaces", "mesh", "simulate"):
+                for c in commandes(m, args.travail, args.machine)[e]:
+                    print(f"[{e}] {c}")
+            elif e == "measure":
+                rc |= measure(m, args.travail)
+            elif e == "report":
+                rc |= report(m, args.travail, args.envoi)
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

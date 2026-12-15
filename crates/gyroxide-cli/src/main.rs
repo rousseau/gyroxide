@@ -118,6 +118,15 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Benchmark over datasets (dHCP, CRL, macaque, ferret, Babofet…): one TOML manifest per dataset
+    /// (benchmarks/<set>.toml) and one chain, Garage fetch -> BIDS -> surfx -> mesh -> simulation -> measures ->
+    /// report, with provenance (docs/benchmark.md). Everything after `bench` goes to tools/bench.py
+    /// (`gyroxide bench --help` lists the stages): `bench benchmarks/dhcp.toml --etapes fetch,measure,report`.
+    #[command(disable_help_flag = true)]
+    Bench {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Compares two trace directories step by step.
     Compare {
         ours: PathBuf,
@@ -310,6 +319,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         Cmd::Eval { args } => eval(&args),
+        Cmd::Bench { args } => run_tool("bench.py", &args),
         Cmd::Ball { n, out } => {
             let m = generate::voxel_ball(n, 1.0);
             netgen::write(&m, &out)?;
@@ -352,12 +362,13 @@ fn main() -> Result<()> {
 /// The metrics (cotangent Laplacian, heat-kernel bands, convex hull) live in tools/*.py, the same code as the
 /// tables of the paper: `eval` is the single entry point and runs tools/scorecard.py, so that no definition
 /// exists twice. `GYROXIDE_TOOLS` overrides the tools directory (default: the checkout this binary was built
-/// from), `GYROXIDE_PYTHON` the interpreter (default `python3`; needs numpy, scipy, nibabel).
-fn scorecard_script() -> Result<PathBuf> {
+/// from), `GYROXIDE_PYTHON` the interpreter (default `python3`; needs numpy, scipy, nibabel). `bench` runs
+/// tools/bench.py the same way.
+fn tool_script(name: &str) -> Result<PathBuf> {
     let dir = std::env::var_os("GYROXIDE_TOOLS")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools")));
-    let script = dir.join("scorecard.py");
+    let script = dir.join(name);
     if !script.is_file() {
         bail!(
             "{} not found: set GYROXIDE_TOOLS to the tools/ directory of the gyroxide checkout",
@@ -368,7 +379,12 @@ fn scorecard_script() -> Result<PathBuf> {
 }
 
 fn eval(args: &[String]) -> Result<()> {
-    let script = scorecard_script()?;
+    run_tool("scorecard.py", args)
+}
+
+/// Runs a tools/ script with `GYROXIDE_PYTHON` (default `python3`), passing the arguments through and its exit code back.
+fn run_tool(name: &str, args: &[String]) -> Result<()> {
+    let script = tool_script(name)?;
     let python = std::env::var_os("GYROXIDE_PYTHON").unwrap_or_else(|| "python3".into());
     let status = std::process::Command::new(&python)
         .arg(&script)
