@@ -1,0 +1,49 @@
+# Atlas fœtal de macaque rhésus « rhesus-fetal » (OHSU/ONPRC ; origine exacte à confirmer, QNAP Primates/atlas_fetal_rhesus) :
+# E132. T2w et labels 2019 à G85, G110, G135 ; tables ITK-SNAP fournies (mêmes codes que les NFseg d'ONPRC 2.0).
+[jeu]
+nom = "macaque-rhesus"
+espece = "macaque rhésus"
+description = "Modèles fœtaux de macaque rhésus (T2w, labels 2019), jours de gestation 85, 110, 135"
+statut = "valide"
+licence = "à vérifier (origine à confirmer)"
+
+[temps]
+unite = "JG"
+ages = [85, 110, 135]
+
+[donnees]
+source = "garage:atlas/animal/rhesus-fetal"
+
+[donnees.volumes]
+t2w = "Template_G{age}_T2W.nii.gz"
+labels = "Template_G{age}_T2W_Labels_2019.nii.gz"
+
+[surfaces]
+fournies = false
+cote = "L"
+options_surfx = ["--edge", "0.35"]
+
+[labels]
+1 = "lcs"                  # CSF
+2 = "cortex"               # Cortical_Plate
+3 = "substance_blanche"    # Subplate (G85) / WM (G135)
+4 = "ventricule_lateral"   # Ventricle
+5 = "substance_blanche"    # GMAT (matrice germinale)
+6 = "thalamus"
+7 = "cervelet"
+8 = "tronc"                # Brain stem
+9 = "cavum"                # Corpus_Callosum : substance blanche médiane
+10 = "noyaux_gris"         # Striatum
+101 = "noyaux_gris"        # Putamen
+102 = "noyaux_gris"        # Caudate
+103 = "substance_blanche"  # Hippocampus
+104 = "noyaux_gris"        # Globus pallidus
+105 = "noyaux_gris"        # absent de la table rhesus-fetal (structure profonde)
+106 = "substance_blanche"  # Amygdala
+107 = "noyaux_gris"        # Hypothalamus
+
+[maillage]
+depart = 85
+
+[simulation]
+commande = "{gyroxide} run --bids {bids} --participant {participant} --session {age0} --label bench --hemi {cote} --mesh-desc clean --steps 20000 --uniform-growth --no-midplane"

@@ -105,7 +105,8 @@ gyroxide et de surfoxide. Envoyée sur Garage avec les mesures et le rapport.
 |---|---|---|---|---|
 | `dhcp.toml` | atlas de surfaces dHCP (242 sujets) | SG 21–36 | `garage:atlas/fetal/dhcp-fetal-surface/atlas` | valide |
 | `crl.toml` | atlas CRL2025 v2.1, T2w + labels | SG 21–37 | `garage:fetal-crl2025/derivatives/crl2025-t2w-atlas` | valide (E131) |
-| `macaque-onprc.toml` | macaque rhésus ONPRC 2.0 | JG 85–155 (7 âges) | `garage:atlas/animal/onprc-fetal-macaque-2.0` | brouillon (E132) |
+| `macaque-onprc.toml` | macaque rhésus ONPRC 2.0 | JG 85–155 (7 âges) | `garage:atlas/animal/onprc-fetal-macaque-2.0` | valide (E132) |
+| `macaque-rhesus.toml` | macaque rhésus fœtal (rhesus-fetal), T2w + labels 2019 | JG 85, 110, 135 | `garage:atlas/animal/rhesus-fetal` | valide (E132) |
 | `furet-ohsu.toml` | furet OHSU | JPN 8–38 (6 âges) | `garage:atlas/animal/ohsu-ferret` | brouillon (E133) |
 | `babofet.toml` | Babofet, babouin fœtal longitudinal | JG 92–155 (premier sujet) | `garage:animal-baboon-fetal` | brouillon (E134) |
 
@@ -136,6 +137,38 @@ moyenne de surfaces, qui lisse les plis fins ; le CRL est une moyenne d'images s
 chaîne, mais une limite de toute comparaison entre atlas : le benchmark mesurera chaque simulation contre **son** atlas.
 
 Simulation (non lancée, calcul long) : `[simulation] commande` du manifeste, par `bin/lance` (voir `--etapes simulate`).
+
+## Macaque ONPRC 2.0 (E132, 15 décembre 2026, PGX)
+
+- **Labels.** Les segmentations `ONPRC_G*_NFseg` sont livrées sans table. Elles ont exactement les codes de l'atlas
+  `rhesus-fetal` du même groupe (tables ITK-SNAP `Template_G85_T2W_Labels.txt`, `Template_G135_T2W_Label.txt`) : 1 LCS,
+  2 plaque corticale, 3 sous-plaque / substance blanche, 4 ventricule, 5 matrice germinale, 6 thalamus, 7 cervelet, 8 tronc,
+  9 corps calleux, 10 striatum jusqu'à G97, puis 101 à 107 (putamen, caudé, hippocampe, pallidum, ?, amygdale, hypothalamus) ;
+  le 105, absent des deux tables, est traité comme un noyau profond. Labels non latéralisés : côté par le plan médian. Table
+  reprise par hypothèse, appuyée par la cohérence des codes entre âges, des intensités T2 (le 1 est le plus clair) et par le
+  contrôle ci-dessous ; à confirmer avec la publication ou les données de Florian (`labels_metadata.json`).
+- **Résolution relative.** Voxels de 0,5 mm (0,8 mm pour CRL) : arêtes de 0,35 mm (`options_surfx = ["--edge", "0.35"]`) ; aux
+  0,5 mm par défaut, la piale de G85 ne pouvait pas être décalée sans intersection (59 sommets).
+- **Surfaces.** 7 âges, hémisphère gauche : toutes de genre 0, contrat respecté ; épaisseur moyenne 1,3 à 1,5 mm ; blanche de
+  10 415 sommets (G85) à 74 004 (G155). Maillage de départ G85 : 16 931 nœuds, 72 178 tétraèdres.
+- **Contrôle contre les surfaces mi-corticales ONPRC** (`tools/surface_controle.py` : mi-épaisseur surfx, recalage rigide par
+  ICP initialisé par les axes principaux, en essayant les 8 sens d'axes, car le repère des surfaces livrées n'est pas celui des
+  volumes ; `controle.tsv`) :
+
+| JG | 85 | 97 | 110 | 122 | 135 | 147 | 155 |
+|---|---|---|---|---|---|---|---|
+| distance médiane (mm) | 0,32 | 0,28 | 0,32 | 0,29 | 0,31 | 0,33 | 0,32 |
+| distance rms (mm) | 0,70 | 0,55 | 0,69 | 0,36 | 0,75 | 0,81 | 0,82 |
+| aire surfx / ONPRC | 1,15 | 1,17 | 1,19 | 1,20 | 1,24 | 1,30 | 1,28 |
+
+  Écart médian d'environ 0,3 mm (moins d'un voxel de 0,5 mm) à tous les âges : les surfaces surfx sont bien celles de l'atlas,
+  ce qui appuie aussi la table de labels reprise de rhesus-fetal. L'aire surfx est plus grande de 15 à 30 % : surfaces moins
+  lissées et maillage plus fin (arêtes de 0,35 mm, 1,5 fois plus de sommets) que celles d'ONPRC. Un premier ICP, départ centré
+  sans axes principaux, restait dans des minima locaux (médianes de 0,9 à 1,7 mm) : d'où l'initialisation par les axes.
+- Simulation : `1215-111252-gyroxide-bench-macaque` dans la file de la PGX (15 décembre).
+- **rhesus-fetal** (`macaque-rhesus.toml`, mêmes codes et tables fournies, voxels de 0,5 mm, mêmes réglages) : G85, G110, G135 de
+  genre 0, contrat respecté ; aire de la surface blanche 1 165, 2 985 et 6 499 mm², contre 1 151, 3 106 et 6 640 mm² pour ONPRC
+  aux mêmes âges (écarts de 1 à 4 %) : deux atlas du même groupe, cohérents. Maillage G85 : 17 185 nœuds.
 
 ## Reste à faire
 

@@ -1,10 +1,12 @@
-# Atlas fœtal de macaque rhésus ONPRC 2.0 : E132. Table de labels à établir (segmentations NFseg) ; surfaces
-# mi-corticales fournies, contrôle des surfaces produites par surfx ; sphères ico5/ico6 et aMSM pour la correspondance.
+# Atlas fœtal de macaque rhésus ONPRC 2.0 : E132. Les segmentations NFseg sont livrées sans table de labels : on prend celle
+# de l'atlas rhesus-fetal du même groupe (OHSU/ONPRC, Template_G*_T2W_Label*.txt), dont elles ont exactement les codes
+# (1 à 10 jusqu'à G97, puis 101 à 107 pour les noyaux) ; contrôle par les intensités T2 et par surfx (docs/benchmark.md).
+# Labels non latéralisés : côté par le plan médian. Surfaces mi-corticales fournies (repère à établir) ; sphères ico5/ico6.
 [jeu]
 nom = "macaque-onprc"
 espece = "macaque rhésus"
 description = "Atlas du cerveau fœtal de macaque ONPRC 2.0, jours de gestation 85 à 155"
-statut = "brouillon"
+statut = "valide"
 licence = "à vérifier (ONPRC, Imaging Neuroscience 2025)"
 
 [temps]
@@ -21,7 +23,32 @@ labels = "Segmentations/ONPRC_G{age}_NFseg.nii.gz"
 [surfaces]
 fournies = false
 cote = "L"
-controle = "Surfaces/NF_G{age}.midctx.{cote}.surf.gii"  # surfaces mi-corticales de l'atlas
+controle = "Surfaces/NF_G{age}.midctx.{cote}.surf.gii"
+# résolution relative à la taille du cerveau : voxels de 0,5 mm (0,8 mm pour CRL), arêtes de 0,35 mm au lieu de 0,5 ; sans
+# cela, la piale de G85 ne peut pas être décalée sans intersection (59 sommets)
+options_surfx = ["--edge", "0.35"]  # surfaces mi-corticales de l'atlas
 
 [labels]
-# à remplir (E132)
+1 = "lcs"                  # CSF
+2 = "cortex"               # Cortical_Plate
+3 = "substance_blanche"    # Subplate (G85) / WM (G135)
+4 = "ventricule_lateral"   # Ventricle
+5 = "substance_blanche"    # GMAT (matrice germinale)
+6 = "thalamus"
+7 = "cervelet"
+8 = "tronc"                # Brain stem
+9 = "cavum"                # Corpus_Callosum : substance blanche médiane
+10 = "noyaux_gris"         # Striatum
+101 = "noyaux_gris"        # Putamen
+102 = "noyaux_gris"        # Caudate
+103 = "substance_blanche"  # Hippocampus
+104 = "noyaux_gris"        # Globus pallidus
+105 = "noyaux_gris"        # absent de la table rhesus-fetal (structure profonde)
+106 = "substance_blanche"  # Amygdala
+107 = "noyaux_gris"        # Hypothalamus
+
+[maillage]
+depart = 85
+
+[simulation]
+commande = "{gyroxide} run --bids {bids} --participant {participant} --session {age0} --label bench --hemi {cote} --mesh-desc clean --steps 20000 --uniform-growth --no-midplane"
