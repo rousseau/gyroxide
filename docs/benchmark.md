@@ -107,7 +107,7 @@ gyroxide et de surfoxide. Envoyée sur Garage avec les mesures et le rapport.
 | `crl.toml` | atlas CRL2025 v2.1, T2w + labels | SG 21–37 | `garage:fetal-crl2025/derivatives/crl2025-t2w-atlas` | valide (E131) |
 | `macaque-onprc.toml` | macaque rhésus ONPRC 2.0 | JG 85–155 (7 âges) | `garage:atlas/animal/onprc-fetal-macaque-2.0` | valide (E132) |
 | `macaque-rhesus.toml` | macaque rhésus fœtal (rhesus-fetal), T2w + labels 2019 | JG 85, 110, 135 | `garage:atlas/animal/rhesus-fetal` | valide (E132) |
-| `furet-ohsu.toml` | furet OHSU | JPN 8–38 (6 âges) | `garage:atlas/animal/ohsu-ferret` | brouillon (E133) |
+| `furet-ohsu.toml` | furet OHSU | JPN 8–38 (6 âges) | `garage:atlas/animal/ohsu-ferret` | valide (E133) |
 | `babofet.toml` | Babofet, babouin fœtal longitudinal | JG 92–155 (premier sujet) | `garage:animal-baboon-fetal` | brouillon (E134) |
 
 ## Validation sur dHCP (15 décembre 2026, PGX)
@@ -169,6 +169,24 @@ Simulation (non lancée, calcul long) : `[simulation] commande` du manifeste, pa
 - **rhesus-fetal** (`macaque-rhesus.toml`, mêmes codes et tables fournies, voxels de 0,5 mm, mêmes réglages) : G85, G110, G135 de
   genre 0, contrat respecté ; aire de la surface blanche 1 165, 2 985 et 6 499 mm², contre 1 151, 3 106 et 6 640 mm² pour ONPRC
   aux mêmes âges (écarts de 1 à 4 %) : deux atlas du même groupe, cohérents. Maillage G85 : 17 185 nœuds.
+
+## Furet OHSU (E133, 15 décembre 2026, PGX)
+
+- **Labels.** Table `Template_Labels.txt` (ITK-SNAP, 19 codes, 15 présents) : 1 plaque corticale -> cortex ; 2 « subplate », qui
+  couvre toute la substance blanche sous la plaque -> substance blanche ; ventricules, cervelet, tronc, thalamus ; noyaux (caudé,
+  putamen, claustrum, pallidum, hypothalamus, VP/Acb, noyau sous-thalamique) -> noyaux gris ; hippocampe, amygdale, septum,
+  matrice germinale (P8) -> substance blanche. Pas de label de LCS ; labels non latéralisés (plan médian).
+- **Résolution relative.** Voxels de 0,25 mm : arêtes surfx de 0,18 mm (environ 0,7 voxel, comme 0,35 mm à 0,5 mm pour le macaque).
+- **Surfaces.** 6 âges, hémisphère gauche : toutes de genre 0, contrat respecté. Maillage de départ P8 : 12 265 nœuds,
+  53 536 tétraèdres.
+
+| JPN | 8 | 14 | 20 | 26 | 32 | 38 |
+|---|---|---|---|---|---|---|
+| aire piale (mm²) | 356 | 657 | 1 155 | 1 724 | 2 086 | 2 221 |
+| indice de gyrification (aire / enveloppe convexe) | 1,24 | 1,46 | 1,73 | 1,94 | 2,01 | 2,06 |
+| épaisseur moyenne (mm) | 0,62 | 0,68 | 0,80 | 1,01 | 1,21 | 1,14 |
+
+  Le plissement du furet se fait entre P8 et P26 (indice de 1,24 à 1,94), puis ralentit : c'est le calendrier connu de l'espèce.
 
 ## Reste à faire
 
