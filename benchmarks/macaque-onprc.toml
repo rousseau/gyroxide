@@ -1,0 +1,27 @@
+# Atlas fœtal de macaque rhésus ONPRC 2.0 : E132. Table de labels à établir (segmentations NFseg) ; surfaces
+# mi-corticales fournies, contrôle des surfaces produites par surfx ; sphères ico5/ico6 et aMSM pour la correspondance.
+[jeu]
+nom = "macaque-onprc"
+espece = "macaque rhésus"
+description = "Atlas du cerveau fœtal de macaque ONPRC 2.0, jours de gestation 85 à 155"
+statut = "brouillon"
+licence = "à vérifier (ONPRC, Imaging Neuroscience 2025)"
+
+[temps]
+unite = "JG"
+ages = [85, 97, 110, 122, 135, 147, 155]
+
+[donnees]
+source = "garage:atlas/animal/onprc-fetal-macaque-2.0"
+
+[donnees.volumes]
+t2w = "Volumes/ONPRC_G{age}_Norm.nii.gz"
+labels = "Segmentations/ONPRC_G{age}_NFseg.nii.gz"
+
+[surfaces]
+fournies = false
+cote = "L"
+controle = "Surfaces/NF_G{age}.midctx.{cote}.surf.gii"  # surfaces mi-corticales de l'atlas
+
+[labels]
+# à remplir (E132)

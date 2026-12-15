@@ -1,0 +1,33 @@
+# Atlas fœtal de surfaces corticales dHCP : jeu de référence du benchmark (E130). Spécification : docs/benchmark.md.
+[jeu]
+nom = "dhcp"
+espece = "humain"
+description = "Atlas fœtal de surfaces corticales dHCP (242 sujets), 21 à 36 SG"
+statut = "valide"
+licence = "CC BY 4.0 (gin.g-node.org/kcl_cdb/dhcp_fetal_brain_surface_atlas)"
+
+[temps]
+unite = "SG"
+ages = [21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36]
+debut = 21
+fin = 36  # t = (SG - 21) / 15, la normalisation de la chaîne
+
+[donnees]
+source = "garage:atlas/fetal/dhcp-fetal-surface/atlas"
+local = "data/atlas_dhcp"  # copie rapatriée par setup/install.sh ($OXIDE_DHCP_ATLAS)
+
+[surfaces]
+fournies = true
+correspondance = "sommets"  # même triangulation à tous les âges
+piale = "fetal.week{age}.{cote}.pial.surf.gii"
+blanche = "fetal.week{age}.{cote}.wm.surf.gii"
+cote = "L"
+
+[maillage]
+nom = "w21_left_610k_s"  # data/meshes : maillage de l'atlas à SG 21 (chaîne paper_r0857)
+
+[mesure]
+ligne_reference = "persistence"  # âge précédent contre âge, sommet à sommet (gyroxide eval --persistence)
+reference = "reference/scorecard"
+fichier = "persistence_sg{age}.json"
+tolerance = 1e-6

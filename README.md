@@ -108,6 +108,7 @@ Le crate `gyroxide-io` (sans Burn) lit ces fichiers pour guioxide : `lire_status
 ```sh
 gyroxide eval <run> --week SG            # scorecard.json : écart rigide (mm), courbure, profondeur, aire, IG, épaisseur, bandes
 gyroxide eval --persistence --out <dir>  # ligne de référence : atlas w-1 contre atlas w
+gyroxide bench benchmarks/<jeu>.toml   # benchmark multi-jeux (dHCP, CRL, macaque, furet, Babofet) : docs/benchmark.md
 python3 tools/scorecard_table.py <dir>... --out <préfixe>   # tableau Markdown, CSV et figure
 ```
 

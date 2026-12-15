@@ -1,0 +1,34 @@
+# Atlas postnatal du furet OHSU : E133. Labels de Template_Labels.txt (ITK-SNAP) ; pas de label de substance blanche
+# (à déduire : cerveau moins les structures étiquetées), pas de surfaces.
+[jeu]
+nom = "furet-ohsu"
+espece = "furet"
+description = "Atlas OHSU du furet, T2w et labels, jours postnatals 8 à 38"
+statut = "brouillon"
+licence = "à vérifier (OHSU Ferret Atlas)"
+
+[temps]
+unite = "JPN"
+ages = [8, 14, 20, 26, 32, 38]
+
+[donnees]
+source = "garage:atlas/animal/ohsu-ferret"
+
+[donnees.volumes]
+t2w = "P{age}_T2W_template.nii.gz"
+labels = "P{age}_labelmap.nii.gz"
+
+[surfaces]
+fournies = false
+cote = "L"
+
+[labels]
+1 = "cortex"            # corticalplate
+2 = "substance_blanche" # subplate
+3 = "ventricule_lateral"
+4 = "cervelet"
+6 = "noyaux_gris"       # caudate
+7 = "thalamus"
+9 = "noyaux_gris"       # putamen
+11 = "noyaux_gris"      # GP
+12 = "tronc"
