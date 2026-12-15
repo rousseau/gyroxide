@@ -51,4 +51,8 @@ options_surfx = ["--edge", "0.35"]  # surfaces mi-corticales de l'atlas
 depart = 85
 
 [simulation]
-commande = "{gyroxide} run --bids {bids} --participant {participant} --session {age0} --label bench --hemi {cote} --mesh-desc clean --steps 20000 --uniform-growth --no-midplane"
+# simulation complète jusqu'à t = 1 (dernier âge de l'atlas) : tallinen2016, loi de croissance tabulée propre au jeu (l'aire
+# piale de l'atlas entre âges, docs/benchmark.md), croissance uniforme, sans plan médian
+temps = "aire_atlas"
+label = "complet"
+commande = "{gyroxide} run --bids {bids} --participant {participant} --session {age0} --label complet --hemi {cote} --mesh-desc clean --config {config} --uniform-growth --no-midplane"

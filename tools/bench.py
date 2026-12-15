@@ -13,7 +13,8 @@ manifeste TOML par jeu (benchmarks/<jeu>.toml ; spécification : docs/benchmark.
   bids      volumes + labels -> BIDS (<travail>/<jeu>/bids) avec la table de labels du manifeste vers les classes surfoxide
   surfaces  surfaces fournies : rien ; sinon `surfx run --bids` par âge (hémisphère du manifeste ; $SURFX, PATH ou le clone)
   mesh      `gyroxide mesh` + `gyroxide clean` à l'âge de départ (`maillage.depart`) ; rien pour un maillage existant
-  simulate  commande `bin/lance` de la simulation (jamais exécutée ici : un calcul long attend le message écrit de François)
+  simulate  commande `bin/lance` de la simulation (jamais exécutée ici : un calcul long attend le message écrit de François) ;
+            `simulation.temps = "aire_atlas"` : écrit d'abord simulation.toml, loi de croissance tabulée propre au jeu
   measure   mesures par âge (scorecard de `gyroxide eval` ; ligne de référence « âge précédent contre âge » pour un atlas à
             correspondance de sommets ; `cible = "atlas_dhcp"` ; contrôle des surfaces contre `surfaces.controle`, ICP rigide,
             controle.tsv) ; comparées à la référence du manifeste s'il y en a une
@@ -23,6 +24,7 @@ Temps : t = (âge - âge_0) / (âge_1 - âge_0), âge_0 et âge_1 les bornes `te
 du jeu (SG, JG jours de gestation, JPN jours postnatals) ; pour dHCP (SG 21 à 36), c'est t = (SG - 21) / 15 de la chaîne.
 """
 import argparse
+import csv
 import hashlib
 import json
 import os
@@ -225,7 +227,7 @@ def commandes(m, travail, machine):
     if cmd:
         # gabarit : {gyroxide} (compilé dans le worktree du calcul), {bids}, {participant}, {age0}, {cote}
         cmd = cmd.format(gyroxide="cargo run --release -p gyroxide-cli --", bids=d / "bids", participant=sub, age0=a0,
-                         cote=cote)
+                         cote=cote, config=d / "simulation.toml")
         out["simulate"].append(f"bin/lance {machine} oxide/gyroxide -b <branche> --nom bench-{jeu} "
                                f"--vers garage:dev-oxide/bench/{jeu}/calculs -- {shlex.quote(cmd)}")
     else:
@@ -302,6 +304,64 @@ def surfaces(m, travail):
     return rc
 
 
+def aire(v, f):
+    import numpy as np
+    return float(0.5 * np.linalg.norm(np.cross(v[f[:, 1]] - v[f[:, 0]], v[f[:, 2]] - v[f[:, 0]]), axis=1).sum())
+
+
+def intrinseques(path):
+    """Grandeurs intrinsèques d'une surface piale (sans correspondance de sommets) : aire (mm²), indice de gyrification
+    (aire / aire de l'enveloppe convexe), volume de l'enveloppe (mm³)."""
+    import nibabel as nib
+    import numpy as np
+    from scipy.spatial import ConvexHull
+    g = nib.load(str(path))
+    v, f = g.darrays[0].data.astype(float), g.darrays[1].data.astype(int)
+    h = ConvexHull(v)
+    a = aire(v, f)
+    return {"aire_mm2": a, "gi": a / h.area, "enveloppe_mm3": float(h.volume)}
+
+
+def pial_atlas(m, travail, age):
+    sub, cote = participant(m), m.get("surfaces", {}).get("cote", "L")
+    return (dossier_jeu(m, travail) / "bids" / "derivatives" / "surfx-surfaces" / f"sub-{sub}" / f"ses-{age}" / "anat"
+            / f"sub-{sub}_ses-{age}_hemi-{cote}_pial.surf.gii")
+
+
+def loi_aire_atlas(m, travail):
+    """Loi de croissance tabulée propre au jeu (`simulation.temps = "aire_atlas"`) : un nœud par âge de l'atlas, en
+    t = temps normalisé du jeu (t = 1 au dernier âge), et une expansion tangentielle a(t) telle que (1 + a)² soit le rapport
+    de l'aire piale de l'atlas à cet âge à celle du départ (croissance tangentielle de la couche corticale : l'aire suit le
+    carré de l'étirement). Épaisseur H(t) de la couche qui croît : celle de tallinen2016 (0,084 - 0,042 t, unités
+    normalisées). Rend (t, a, h)."""
+    import math
+    ages = m["temps"]["ages"]
+    a_ref = intrinseques(pial_atlas(m, travail, ages[0]))["aire_mm2"]
+    ts, ex, hs = [], [], []
+    for a in ages:
+        t = temps_normalise(m, a)
+        ts.append(round(t, 6))
+        ex.append(round(math.sqrt(intrinseques(pial_atlas(m, travail, a))["aire_mm2"] / a_ref) - 1.0, 6))
+        hs.append(round(0.084 - 0.042 * t, 6))
+    return ts, ex, hs
+
+
+def config_simulation(m, travail):
+    """Écrit <travail>/<jeu>/simulation.toml : tallinen2016 (`gyroxide preset`), loi [schedule] remplacée par la loi tabulée
+    du jeu ; rend son chemin."""
+    ts, ex, hs = loi_aire_atlas(m, travail)
+    base = subprocess.run([gyroxide_exe(), "preset", "tallinen2016"], capture_output=True, text=True, check=True).stdout
+    debut, fin = base.index("[schedule]"), base.index("\n[", base.index("[schedule]") + 1)
+    loi = ("[schedule]\nlaw = \"tabulated\"\n"
+           f"# loi propre au jeu {m['jeu']['nom']} (tools/bench.py, loi_aire_atlas) : âges {m['temps']['ages']} ({m['temps']['unite']})\n"
+           f"t = {ts}\na = {ex}\nh = {hs}\n")
+    if m["temps"]["unite"] == "SG":
+        loi += f"ga_weeks = {[float(a) for a in m['temps']['ages']]}\n"
+    p = dossier_jeu(m, travail) / "simulation.toml"
+    p.write_text(base[:debut] + loi + base[fin:])
+    return p
+
+
 def gyroxide_exe():
     """Exécutable gyroxide : $GYROXIDE, sinon celui de ce dépôt (target/release), sinon PATH."""
     for c in (os.environ.get("GYROXIDE"), str(ROOT / "target/release/gyroxide"), shutil.which("gyroxide")):
@@ -334,6 +394,8 @@ def measure(m, travail):
     d = dossier_jeu(m, travail) / "mesures"
     d.mkdir(parents=True, exist_ok=True)
     rc = controle_surfaces(m, travail) if m.get("surfaces", {}).get("controle") else 0
+    if m.get("simulation", {}).get("label"):
+        rc |= mesure_simulation(m, travail)
     if mes.get("cible") == "atlas_dhcp":
         return rc | mesure_contre_dhcp(m, travail, d, scorecard)
     if mes.get("ligne_reference") != "persistence":
@@ -351,6 +413,33 @@ def measure(m, travail):
         echecs += scorecard.main(["--compare", str(ref / nom), str(d / nom), "--tol", str(mes.get("tolerance", 1e-6))])
     print(f"measure : {len(ages) - 1} âges, {echecs} différents de la référence {ref}")
     return 1 if echecs else 0
+
+
+def mesure_simulation(m, travail):
+    """Simulation (run-<simulation.label>) contre l'atlas à chaque âge : sortie de la simulation au temps normalisé le plus
+    proche de celui de l'âge, grandeurs intrinsèques des deux surfaces (la triangulation n'est pas commune) :
+    <travail>/<jeu>/simulation.tsv."""
+    d, sub = dossier_jeu(m, travail), participant(m)
+    cote = m.get("surfaces", {}).get("cote", "L")
+    a0 = m.get("maillage", {}).get("depart", m["temps"]["ages"][0])
+    run = d / "bids" / "derivatives" / "gyroxide" / f"sub-{sub}" / f"ses-{a0}" / "anat" / f"run-{m['simulation']['label']}"
+    seq = run / "sequence.tsv"
+    if not seq.is_file():
+        print(f"measure : simulation absente ({seq})")
+        return 0
+    sorties = [(float(r["time"]), r["file"]) for r in csv.DictReader(open(seq), delimiter="\t")]
+    lignes = ["age\tt_atlas\tt_simulation\taire_atlas_mm2\taire_sim_mm2\trapport_aire\tgi_atlas\tgi_sim\trapport_gi"]
+    for a in m["temps"]["ages"]:
+        t = temps_normalise(m, a)
+        ts, f = min(sorties, key=lambda x: abs(x[0] - t))
+        if abs(ts - t) > 0.02:
+            continue
+        at, sm = intrinseques(pial_atlas(m, travail, a)), intrinseques(run / f)
+        lignes.append(f"{a}\t{t:.4f}\t{ts:.4f}\t{at['aire_mm2']:.1f}\t{sm['aire_mm2']:.1f}\t{sm['aire_mm2'] / at['aire_mm2']:.3f}\t"
+                      f"{at['gi']:.3f}\t{sm['gi']:.3f}\t{sm['gi'] / at['gi']:.3f}")
+    (d / "simulation.tsv").write_text("\n".join(lignes) + "\n")
+    print(f"measure : simulation contre l'atlas, {len(lignes) - 1} âges, {d / 'simulation.tsv'}")
+    return 0
 
 
 def controle_surfaces(m, travail):
@@ -475,6 +564,8 @@ def main(argv=None):
             elif e == "mesh":
                 rc |= mesh(m, args.travail)
             elif e == "simulate":
+                if m.get("simulation", {}).get("temps") == "aire_atlas":
+                    print(f"[simulate] loi de croissance : {config_simulation(m, args.travail)}")
                 for c in commandes(m, args.travail, args.machine)[e]:
                     print(f"[{e}] {c}")
             elif e == "measure":

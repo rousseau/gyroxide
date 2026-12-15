@@ -188,6 +188,26 @@ Simulation (non lancée, calcul long) : `[simulation] commande` du manifeste, pa
 
   Le plissement du furet se fait entre P8 et P26 (indice de 1,24 à 1,94), puis ralentit : c'est le calendrier connu de l'espèce.
 
+## Simulations complètes (15 décembre 2026)
+
+Les benchs du 15 décembre (`bench-crl`, `bench-macaque`, 20 000 pas comme `bench/chaine.sh`) n'atteignaient que t = 0,05 à 0,065 :
+ils mesurent le coût, pas le développement. Pour l'article, chaque jeu simule jusqu'à t = 1, le dernier âge de son atlas :
+
+- **Temps.** t = (âge − début) / (fin − début) dans l'unité du jeu, comme partout dans le benchmark.
+- **Loi de croissance propre au jeu** (`simulation.temps = "aire_atlas"`, `loi_aire_atlas` de `tools/bench.py`) : loi tabulée
+  de gyroxide, un nœud par âge de l'atlas ; l'expansion tangentielle a(t) vérifie (1 + a)² = A(âge) / A(âge₀), A l'aire piale de
+  l'atlas (surfx, même hémisphère) : la croissance tangentielle de la couche corticale étire chaque direction du plan de 1 + a,
+  l'aire de (1 + a)². Épaisseur H(t) de la couche qui croît : celle de tallinen2016 (0,084 − 0,042 t, unités normalisées) ; le
+  reste de tallinen2016 est inchangé (matériau, dynamique, contact). Le fichier `simulation.toml` est écrit par l'étape
+  `simulate` ; dHCP garde tallinen2016 et la chaîne adjointe.
+  - CRL (SG 21 → 37) : a(1) = 1,65 ; macaque ONPRC (G85 → G155) : a(1) = 1,61 ; furet (P8 → P38) : a(1) = 1,50 (tallinen2016 :
+    1,85).
+- **Mesure** (`simulation.label`, `mesure_simulation`) : à chaque âge de l'atlas, la sortie de la simulation au temps le plus
+  proche, contre la surface piale de l'atlas, en grandeurs intrinsèques (aire, indice de gyrification, volume de l'enveloppe) :
+  `simulation.tsv`. La triangulation n'étant pas commune, pas de mesure sommet à sommet.
+- **Coût** (essais de 2 000 pas, PGX, en parallèle d'E125) : CRL 51 ms/pas et 392 000 pas jusqu'à t = 1 (≈ 5,6 h) ; macaque
+  41 ms/pas et 308 000 pas (≈ 3,5 h) ; furet 39 ms/pas et 238 000 pas (≈ 2,6 h). Le contact coûtera plus une fois plissé.
+
 ## Reste à faire
 
 - Mesures Toro (courbure moyenne H, gaussienne K, seconde direction principale ; E126/E127, autre fil) : à brancher dans
