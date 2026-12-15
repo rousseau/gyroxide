@@ -48,7 +48,7 @@ class Manifestes(unittest.TestCase):
 
     def test_valide_a_volumes_exige_labels(self):
         m = bench.lire(ROOT / "benchmarks/crl.toml")
-        m["jeu"]["statut"] = "valide"
+        m.pop("labels")
         with self.assertRaises(bench.ManifesteInvalide):
             bench.verifier(m)
 
@@ -83,6 +83,23 @@ class Labels(unittest.TestCase):
     def test_table_furet(self):
         t = bench.table_labels(bench.lire(ROOT / "benchmarks/furet-ohsu.toml"))
         self.assertEqual(t[1], "cortex")
+
+
+class Crl(unittest.TestCase):
+    def test_codes_directs_et_participant(self):
+        m = bench.lire(ROOT / "benchmarks/crl.toml")
+        t = bench.table_labels(m)
+        self.assertEqual((t[112], t[113], t[124]), (3, 4, "lcs"))
+        vol = np.array([112, 124, 113, 124]).reshape(4, 1, 1)
+        np.testing.assert_array_equal(bench.remapper(vol, t, np.eye(4)).ravel(), [3, 1, 4, 2])
+        self.assertEqual(bench.participant({"jeu": {"nom": "macaque-onprc"}}), "macaqueonprc")
+
+    def test_simulation_gabarit(self):
+        m = bench.lire(ROOT / "benchmarks/crl.toml")
+        c = bench.commandes(m, "/tmp/t", "pgx")
+        self.assertIn("cargo run --release -p gyroxide-cli -- run --bids /tmp/t/crl/bids --participant crl --session 21",
+                      c["simulate"][0])
+        self.assertTrue(c["mesh"][1].startswith("gyroxide clean /tmp/t/crl/bids/derivatives/gyroxide/sub-crl/ses-21"))
 
 
 class Sorties(unittest.TestCase):

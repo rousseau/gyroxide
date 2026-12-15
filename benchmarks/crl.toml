@@ -1,10 +1,10 @@
-# Atlas fœtal CRL2025 (v2.1), T2w et labels : E131. Table de labels à établir (T2WAtlas_labelkey-region.txt).
+# Atlas fœtal CRL2025 (v2.1), T2w et segmentation des tissus (latéralisée) : E131. Table : T2WAtlas_labelkey-tissue.txt.
 [jeu]
 nom = "crl"
 espece = "humain"
 description = "Atlas fœtal CRL2025 v2.1 (Computational Radiology Lab, Boston), T2w et labels, 21 à 37 SG"
-statut = "brouillon"
-licence = "à vérifier (Harvard Dataverse, doi:10.7910/DVN/A7YSH7 pour la v1)"
+statut = "valide"
+licence = "CC BY 4.0 (Bagheri et al. 2025, arXiv:2508.15034 ; Gholipour et al. 2017)"
 
 [temps]
 unite = "SG"
@@ -24,4 +24,53 @@ fournies = false
 cote = "L"
 
 [labels]
-# à remplir (E131) : label de t2w_GA{age}_tissue -> classe surfoxide
+# label de t2w_GA{age}_tissue (T2WAtlas_labelkey-tissue.txt) -> code BOUNTI-19 (gauche impair, droite pair) ou classe
+112 = 3   # Cortical_Plate_L -> cortex gauche
+113 = 4   # Cortical_Plate_R
+120 = 5   # White_Matter_L
+121 = 6   # White_Matter_R
+114 = 5   # Subplate_L (variante WMZ seulement)
+115 = 6
+116 = 5   # Inter_Zone_L (variante WMZ seulement)
+117 = 6
+118 = 5   # Prolif_Zone_L : zone germinative, sous la substance blanche
+119 = 6
+122 = 5   # Internal_Capsule_L
+123 = 6
+126 = 5   # Gang_Em_L (éminence ganglionnaire)
+127 = 6
+37 = 5    # Hippocampus_L : fermé dans la substance blanche (pas de plaque corticale propre)
+38 = 6
+41 = 5    # Amygdala_L
+42 = 6
+92 = 7    # Lateral_Ventricle_L
+93 = 8
+91 = 9    # CorpusCallosum : substance blanche médiane
+110 = 9   # Hippocampal_Comm
+111 = 9   # Fornix
+128 = 9   # Cavum
+94 = 10   # Brainstem
+100 = 11  # Cerebellum_L
+101 = 11  # Cerebellum_R
+131 = 13  # Vermis
+71 = 14   # Caudate_L -> noyaux gris centraux gauches
+73 = 14   # Lentiform_L
+72 = 15   # Caudate_R
+74 = 15   # Lentiform_R
+108 = 14  # Subthalamic_Nuc_L
+109 = 15
+77 = 16   # Thalamus_L
+78 = 17   # Thalamus_R
+129 = 18  # 3rd_Ventricle
+130 = 19  # 4th_Ventricle
+124 = "lcs"  # CSF (non latéralisé) : côté par le plan médian
+
+[mesure]
+cible = "atlas_dhcp"  # surfaces surfx contre l'atlas dHCP de la même semaine (grandeurs intrinsèques)
+
+[maillage]
+depart = 21           # âge du maillage de départ (gyroxide mesh, puis gyroxide clean -> desc-clean)
+
+[simulation]
+# simulation directe depuis SG 21, paramètres tallinen2016 (sans tables de croissance mesurées : pas de chaîne adjointe ici)
+commande = "{gyroxide} run --bids {bids} --participant {participant} --session {age0} --hemi {cote} --mesh-desc clean"
