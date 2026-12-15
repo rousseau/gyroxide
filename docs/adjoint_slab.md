@@ -1838,5 +1838,22 @@ Reprise d'E61 (décision de François du 8 décembre). Choix de mise en œuvre, 
   quotient de Rayleigh), la perte n'est pas lisse à moins de 1e-3 près sur a, et l'adjoint, calculé avec le même décalage, sous-estime
   la réponse dans ces directions. Ce n'est pas une erreur du mode trajectoire : la chaîne hebdomadaire utilise le même gradient.
   **Décision de François (9 décembre)** : ajuster avec ce gradient, critère 1 déclaré non tenu, jugement sur le critère 3.
+- **Échec du premier ajustement** (PGX, parti le 10 décembre à 21 h, arrêté le 11 à 4 h 10, étage A) : à la 21e évaluation,
+  `adjoint_week` a planté sur un NaN à SG 27 (`deviation_mm`, tri). Le point essayé par la recherche linéaire de L-BFGS-B avait
+  t0 ≈ 1,06 et r ≈ 0,030 (dernier point accepté : t0 = 0,401, r = 0,100) : a ≈ 2·10⁻⁹ à SG 27, croissance nulle de SG 22 à 30 ;
+  à SG 26, le même point donnait un équilibre non atteint (|F| 8,1e-3 → 6,4e-3, perte 12,2 au lieu de 5,7). **Cause** : à l'étage
+  A, t0 et r étaient communs et libres, sans bornes ; leur gradient, somme sur les 32 492 sommets, écrasait celui des A par sommet.
+  En 21 évaluations (6 itérations acceptées, 18 min chacune, 9 semaines en parallèle), J n'est passé que de 9,000 à 8,776, et tout
+  par t0 (−0,049) et r (−0,024) : les A n'avaient pas bougé (écart maximal 7·10⁻⁴) ; des essais à J = 1517 et 115 ont forcé des reculs.
+- **Correction (15 décembre, choix de François « corriger puis relancer »)** :
+  - bornes de domaine dans L-BFGS-B : A ≥ 0,05, t0 dans [0,2 ; 0,8], r dans [0,05 ; 0,3] ; le départ est ramené dans les bornes ;
+  - étage A : **t0 et r fixes** (valeurs de `--init`), seuls les A par sommet sont libres ; à l'étage At0, r est commun et porté par la
+    variable N · z (gradient = moyenne des gradients par sommet, à l'échelle des composantes par sommet) ;
+  - `adjoint_week --eval-grad` : si l'équilibre de départ n'est pas fini ou si |F| final dépasse `--eval-max-residual` (défaut
+    1e-3 ; les évaluations saines de l'échec restaient sous 1,3e-4), écrit `eval.json` avec une perte infinie et sort avec le code 3 ;
+    `trajectory_fit.py` en fait J = +∞ (la recherche linéaire recule ; si L-BFGS-B ne progresse plus, l'étage se termine et
+    `params_final.npz` est écrit) ; `deviation_mm` trie avec `total_cmp` ;
+  - `--depart depart.npz` reprend les poids w_n d'un passage précédent sans réévaluer le départ mesuré ; reprise par
+    `--init params_006.npz` (dernier point accepté).
 
 

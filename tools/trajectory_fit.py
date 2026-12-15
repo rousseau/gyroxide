@@ -4,11 +4,15 @@ ajustée conjointement sur SG 22 à 30 (conception et décisions : « Trajectoir
 
     python3 tools/trajectory_fit.py <sortie> [--weeks 22-30] [--stage A|At0|full] [--curve sigmoide|gompertz]
         [--iters 60] [--parallel 3] [--beta 1e-4] [--alpha 0] [--check 0.05,0.25] [--init <params.npz>]
+        [--depart <depart.npz>]
 
 Par sommet i : a_i(t) = A_i [u((t - t0_i) / r_i) - u(-t0_i / r_i)] / [u((1 - t0_i) / r_i) - u(-t0_i / r_i)], u la sigmoïde
 (ou exp(-exp(-z)), Gompertz) ; a_i(1) = A_i (SG 36) ; t = (SG - 21) / 15. Paramètres adimensionnés z = (A / 0,8, t0 / 0,5,
 ln(r / 0,2)). Étages imbriqués (décision du 18 novembre) : A par sommet, t0 et r communs (« A ») ; puis t0 par sommet
-(« At0 ») ; puis r par sommet (« full »).
+(« At0 ») ; puis r par sommet (« full »). Correction du 15 décembre (échec du 11 décembre) : bornes de domaine dans L-BFGS-B
+(A >= 0,05, t0 dans [0,2 ; 0,8], r dans [0,05 ; 0,3]) ; à l'étage A, t0 et r sont fixes (valeurs de --init) ; une
+composante commune a pour gradient la moyenne, non la somme, sur les sommets ; un équilibre non atteint (code 3
+d'adjoint_week --eval-grad) donne une perte infinie au lieu d'un arrêt.
 
 Coût joint : J = Σ_n w_n L_n(a(t_n)) + R, L_n la perte de la semaine n de la chaîne `paper_r0857` (multi-échelle cumulative,
 normalisée comme dans la chaîne par --level-norm), à l'état de départ fixe de la chaîne (`ckpt_w<n>_from_lbm<n>`), c et k
@@ -34,6 +38,7 @@ ROOT = Path(__file__).resolve().parent.parent
 NS = 32492
 SCALE = np.array([0.8, 0.5])  # A, t0 ; r par ln(r / R0)
 R0 = 0.2
+EQUILIBRE_RATE = 3  # code de sortie d'adjoint_week --eval-grad quand l'équilibre n'est pas atteint
 
 
 # --- courbes ---------------------------------------------------------------------------------------------------------
@@ -70,34 +75,90 @@ def from_z(z):
     return z[0] * SCALE[0], z[1] * SCALE[1], R0 * np.exp(z[2])
 
 
-class Stage:
-    """Correspondance entre le vecteur libre d'un étage et z (3 × n) : les composantes non libres par sommet sont
-    communes (une valeur pour tous les sommets)."""
+# Bornes de domaine (correction du 15 décembre après l'échec du 11 : un essai de L-BFGS-B à t0 ≈ 1,06, r ≈ 0,03 annulait la
+# croissance de SG 22 à 30 et l'équilibre divergeait) : A >= 0,05 ; t0 dans [0,2 ; 0,8] ; r dans [0,05 ; 0,3].
+BOUNDS = ((0.05, None), (0.2, 0.8), (0.05, 0.3))
 
-    def __init__(self, name, n):
-        self.per_vertex = {"A": [True, False, False], "At0": [True, True, False], "full": [True, True, True]}[name]
+
+def z_bounds():
+    """Bornes en z (A / 0,8, t0 / 0,5, ln(r / 0,2)) : [(bas, haut)] pour les trois composantes."""
+    (a_lo, _), (t_lo, t_hi), (r_lo, r_hi) = BOUNDS
+    return [(a_lo / SCALE[0], None), (t_lo / SCALE[1], t_hi / SCALE[1]), (np.log(r_lo / R0), np.log(r_hi / R0))]
+
+
+class Stage:
+    """Correspondance entre le vecteur libre d'un étage et z (3 × n). Chaque composante est par sommet (« v »), commune
+    à tous les sommets (« c ») ou fixe (« f », valeur de `zref`, le point de départ de l'étage).
+
+    - A : A par sommet ; t0 et r fixes (correction du 15 décembre : communs et libres, leur gradient, somme sur les
+      32 492 sommets, écrasait celui des A et leurs pas sortaient du domaine) ;
+    - At0 : A et t0 par sommet ; r commun ;
+    - full : tout par sommet.
+
+    Une composante commune est portée par la variable libre N · z (N sommets) : son gradient est la moyenne, et non la
+    somme, des gradients par sommet, à la même échelle que les composantes par sommet."""
+
+    MODES = {"A": "vff", "At0": "vvc", "full": "vvv"}
+
+    def __init__(self, name, n, zref=None):
+        self.modes = self.MODES[name]
+        self.per_vertex = [m == "v" for m in self.modes]
         self.n = n
+        self.zref = None if zref is None else np.array(zref, dtype=float).reshape(3, n)
+        if "f" in self.modes and self.zref is None:
+            self.zref = np.zeros((3, n))
 
     def size(self):
-        return sum(self.n if pv else 1 for pv in self.per_vertex)
+        return sum({"v": self.n, "c": 1, "f": 0}[m] for m in self.modes)
 
     def unpack(self, v):
         z, o = np.empty((3, self.n)), 0
-        for k, pv in enumerate(self.per_vertex):
-            if pv:
+        for k, m in enumerate(self.modes):
+            if m == "v":
                 z[k] = v[o:o + self.n]
                 o += self.n
-            else:
-                z[k] = v[o]
+            elif m == "c":
+                z[k] = v[o] / self.n
                 o += 1
+            else:
+                z[k] = self.zref[k]
         return z
 
     def pack(self, z):
-        return np.concatenate([z[k] if pv else [z[k].mean()] for k, pv in enumerate(self.per_vertex)])
+        parts = []
+        for k, m in enumerate(self.modes):
+            if m == "v":
+                parts.append(z[k])
+            elif m == "c":
+                parts.append([z[k].mean() * self.n])
+        return np.concatenate(parts)
 
     def pack_grad(self, gz):
-        """Gradient en z (3 × n) -> gradient du vecteur libre (somme sur les sommets des composantes communes)."""
-        return np.concatenate([gz[k] if pv else [gz[k].sum()] for k, pv in enumerate(self.per_vertex)])
+        """Gradient en z (3 × n) -> gradient du vecteur libre (z = v / N pour une composante commune : somme / N)."""
+        parts = []
+        for k, m in enumerate(self.modes):
+            if m == "v":
+                parts.append(gz[k])
+            elif m == "c":
+                parts.append([gz[k].sum() / self.n])
+        return np.concatenate(parts)
+
+    def bounds(self):
+        """Bornes du vecteur libre pour L-BFGS-B (`bounds` de scipy), dans l'ordre de pack."""
+        out = []
+        for (lo, hi), m in zip(z_bounds(), self.modes):
+            if m == "v":
+                out += [(lo, hi)] * self.n
+            elif m == "c":
+                out.append((None if lo is None else lo * self.n, None if hi is None else hi * self.n))
+        return out
+
+    def clip(self, z):
+        """z ramené dans les bornes de domaine (départ d'un étage)."""
+        z = np.array(z, dtype=float)
+        for k, (lo, hi) in enumerate(z_bounds()):
+            z[k] = np.clip(z[k], -np.inf if lo is None else lo, np.inf if hi is None else hi)
+        return z
 
 
 # --- régularisation --------------------------------------------------------------------------------------------------
@@ -143,7 +204,7 @@ def start(kind, ts, Y, stage):
             m = res < best
             best[m] = res[m]
             par[:, m] = np.stack([A[m], np.full(m.sum(), t0), np.full(m.sum(), r)])
-    if not stage.per_vertex[1]:  # t0 et r communs : la meilleure grille globale
+    if not stage.per_vertex[1]:  # t0 et r communs (ou fixes) : la meilleure grille globale
         _, t0, r = min(tot)
         f = curve(kind, 1.0, t0, r, ts)[1]
         par = np.stack([(f[:, None] * Y).sum(0) / (f * f).sum(), np.full(Y.shape[1], t0), np.full(Y.shape[1], r)])
@@ -188,6 +249,9 @@ class Weeks:
         np.save(d / "theta.npy", th)
         with open(d / "run.log", "w") as log:
             rc = subprocess.run(self.args(n, d / "theta.npy", d), stdout=log, stderr=subprocess.STDOUT, cwd=self.root).returncode
+        if rc == EQUILIBRE_RATE:  # équilibre non atteint ou non fini : perte infinie, la recherche linéaire recule
+            (d / "theta.npy").rename(d / "theta_rate.npy")
+            return np.inf, np.zeros(NS)
         if rc != 0:
             raise RuntimeError(f"adjoint_week, semaine {n} : code {rc} ({d / 'run.log'})")
         e = json.loads((d / "eval.json").read_text())
@@ -216,6 +280,7 @@ def main():
     ap.add_argument("--alpha", type=float, default=0.0)
     ap.add_argument("--check", default=None, help="pas h de la vérification du gradient, ex. 0.05,0.25")
     ap.add_argument("--init", default=None, help="params.npz d'un étage précédent (z), sinon départ mesuré")
+    ap.add_argument("--depart", default=None, help="depart.npz d'un passage précédent : reprend ses poids w_n (mêmes semaines)")
     ap.add_argument("--bin", default=str(ROOT / "target/release/examples/adjoint_week"))
     ap.add_argument("--law", default="data/full/law", help="cartes de la loi de champs de la chaîne (relatif à la racine)")
     ap.add_argument("--racine", default=str(ROOT), help="racine des données de la chaîne (data/, out/paper_r0857/) et dossier de "
@@ -226,11 +291,13 @@ def main():
     ts = (np.array(weeks) - 21) / 15.0
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    stage = Stage(args.stage, NS)
     racine = Path(args.racine)
     Y = np.load(racine / "data/meshes/w21_left_610k.nodal_a.npy")[np.array(weeks) - 21, :NS]
     z_mes = start(args.curve, ts, Y, Stage("A", NS))  # point de référence de la régularisation : le départ mesuré
     z0 = np.load(args.init)["z"] if args.init else z_mes
+    # départ ramené dans les bornes ; les composantes fixes de l'étage (t0 et r à l'étage A) prennent sa valeur
+    z0 = Stage("full", NS).clip(z0)
+    stage = Stage(args.stage, NS, zref=z0)
     z0 = stage.unpack(stage.pack(z0))
     edges = np.load(racine / "data/full_paper_r0857/prep/w22/edges.npy").astype(int)
     ev = Weeks(weeks, out, args.bin, args.parallel, law=args.law, root=racine)
@@ -238,9 +305,16 @@ def main():
     print("eval\tJ\tR\t" + "\t".join(f"L{n}" for n in weeks) + "\tsecondes", file=log, flush=True)
 
     t = time.time()
-    # w_n = 1 / L_n au départ mesuré (décision du 18 novembre), le même pour tous les étages
-    _, _, L0, _ = joint(args.curve, z_mes, z_mes, ts, ev, np.ones(len(weeks)), edges, 0.0, 0.0)
-    weights = 1.0 / np.array(L0)
+    # w_n = 1 / L_n au départ mesuré (décision du 18 novembre), le même pour tous les étages ; --depart reprend ceux
+    # d'un passage précédent (depart.npz) sans réévaluer le départ mesuré
+    if args.depart:
+        dep = np.load(args.depart)
+        if list(dep["weeks"]) != weeks:
+            sys.exit(f"{args.depart} : semaines {list(dep['weeks'])}, attendu {weeks}")
+        L0, weights = list(dep["L"]), np.array(dep["weights"])
+    else:
+        _, _, L0, _ = joint(args.curve, z_mes, z_mes, ts, ev, np.ones(len(weeks)), edges, 0.0, 0.0)
+        weights = 1.0 / np.array(L0)
     np.savez(out / "depart.npz", z=z0, L=L0, weights=weights, weeks=weeks)
     print(f"départ : L = {L0} ({time.time() - t:.0f} s)", flush=True)
 
@@ -286,7 +360,7 @@ def main():
         k[0] += 1
         np.savez(out / f"params_{k[0]:03d}.npz", z=stage.unpack(v))
 
-    r = minimize(fun, v0, jac=True, method="L-BFGS-B", callback=callback,
+    r = minimize(fun, v0, jac=True, method="L-BFGS-B", callback=callback, bounds=stage.bounds(),
                  options={"maxiter": args.iters, "maxcor": 5, "maxls": 6})
     np.savez(out / "params_final.npz", z=stage.unpack(r.x), J=r.fun, message=str(r.message))
     print(f"fin : J = {r.fun:.6e}, {r.nit} itérations, {r.message}", flush=True)
