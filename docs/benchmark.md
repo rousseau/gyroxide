@@ -242,6 +242,13 @@ contrat respecté ; maillage JG 92 : 31 263 nœuds ; loi a(1) = 1,27. Limite : l
 rhesus-fetal (168 × 206 × 128) ; s'ils y ont été mis à l'échelle, les aires ne sont pas natives (à vérifier avec l'auteur des
 dérivées).
 
+## Sur-plissement après calage, variantes de l'épaisseur (16 décembre)
+
+Furet calé en 3 passes (aire à moins de 3 % de l'atlas à chaque âge) : l'indice de gyrification dépasse celui de l'atlas de 10 à
+27 % à partir de P20. Une même loi a(t) ne suit pas à la fois l'aire et le plissement. Essai : `--variante h<f>` (et
+`tools/bench_variante.sh`) multiplie l'épaisseur H(t) de la couche qui croît de la loi calée par f (couche plus épaisse, longueur
+d'onde des plis plus grande, moins de plis) ; run `<label>h<f>`, mesure dans `simulation-h<f>.tsv`.
+
 ## Reste à faire
 
 - Mesures Toro (courbure moyenne H, gaussienne K, seconde direction principale ; E126/E127, autre fil) : à brancher dans

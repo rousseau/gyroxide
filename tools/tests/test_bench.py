@@ -186,6 +186,17 @@ class Calage(unittest.TestCase):
             self.assertTrue((j / "cale.ok").is_file())
             self.assertEqual(bench.lire_loi(j / "simulation.toml")[1], [0.0, 0.3, 0.6, 0.9, 1.2, 1.5])
 
+    def test_variante_h(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            m, j = self._jeu(d, [1.0] * 6)
+            m["_variante"] = {"nom": "h15", "facteur_h": 1.5}
+            p = bench.config_variante(m, d)
+            _, a, h = bench.lire_loi(p)
+            self.assertEqual(a, [0.0, 0.3, 0.6, 0.9, 1.2, 1.5])
+            np.testing.assert_allclose(h, [0.126, 0.1134, 0.1008, 0.0882, 0.0756, 0.063])
+            self.assertEqual(bench.label_passe(m, 3), "completh15")
+
     def test_label_passe(self):
         m = bench.lire(ROOT / "benchmarks/crl.toml")
         self.assertEqual((bench.label_passe(m, 1), bench.label_passe(m, 3)), ("complet", "completp3"))

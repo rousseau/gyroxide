@@ -416,9 +416,26 @@ def config_simulation(m, travail, refaire=False):
 
 
 def label_passe(m, passe):
-    """Label du run de la passe de calage `passe` (1 : le label du manifeste ; n > 1 : <label>p<n>)."""
+    """Label du run de la passe de calage `passe` (1 : le label du manifeste ; n > 1 : <label>p<n>) ; variante (`--variante`) :
+    <label><nom de la variante>."""
     lab = m["simulation"]["label"]
+    if m.get("_variante"):
+        return lab + m["_variante"]["nom"]
     return lab if passe <= 1 else f"{lab}p{passe}"
+
+
+def config_variante(m, travail):
+    """Variante de la loi calée (`--variante`, ex. épaisseur de la couche qui croît multipliée par f : facteur_h) :
+    simulation-<nom>.toml, copie de simulation.toml (loi courante, calée) avec H(t) multipliée par facteur_h."""
+    d, v = dossier_jeu(m, travail), m["_variante"]
+    texte = (d / "simulation.toml").read_text()
+    ts, ex, hs = lire_loi(d / "simulation.toml")
+    i = texte.index("\nh = ") + 1
+    j = texte.index("\n", i)
+    h2 = [round(x * v["facteur_h"], 6) for x in hs]
+    p = d / f"simulation-{v['nom']}.toml"
+    p.write_text(texte[:i] + f"h = {h2}  # variante {v['nom']} : H x {v['facteur_h']}" + texte[j:])
+    return p
 
 
 def run_dir(m, travail, passe):
@@ -436,6 +453,8 @@ def executer(m, travail, passe):
         return 0
     config_simulation(m, travail)
     cmd = commandes(m, travail, "")["simulate"][0]
+    if m.get("_variante"):
+        cmd = cmd.replace(str(dossier_jeu(m, travail) / "simulation.toml"), str(config_variante(m, travail)))
     cmd = cmd[cmd.index(" -- ") + 4:].strip("'")  # la commande passée à bin/lance
     args = shlex.split(cmd.replace("cargo run --release -p gyroxide-cli --", shlex.quote(gyroxide_exe())))
     args = [label_passe(m, passe) if (i > 0 and args[i - 1] == "--label") else x for i, x in enumerate(args)]
@@ -562,7 +581,8 @@ def mesure_simulation(m, travail, passe=1):
         lignes.append(f"{a}\t{t:.4f}\t{ts:.4f}\t{at['aire_mm2']:.1f}\t{sm['aire_mm2']:.1f}\t{sm['aire_mm2'] / at['aire_mm2']:.3f}\t"
                       f"{at['gi']:.3f}\t{sm['gi']:.3f}\t{sm['gi'] / at['gi']:.3f}")
     (d / "simulation.tsv").write_text("\n".join(lignes) + "\n")
-    (d / f"simulation_p{passe}.tsv").write_text("\n".join(lignes) + "\n")
+    nom = f"simulation-{m['_variante']['nom']}.tsv" if m.get("_variante") else f"simulation_p{passe}.tsv"
+    (d / nom).write_text("\n".join(lignes) + "\n")
     print(f"measure : simulation contre l'atlas, {len(lignes) - 1} âges, {d / 'simulation.tsv'}")
     return 0
 
@@ -666,11 +686,18 @@ def main(argv=None):
     ap.add_argument("--envoi", action="store_true", help="report : copie les sorties sur garage:dev-oxide/bench/<jeu>")
     ap.add_argument("--verifier", action="store_true", help="vérifie les manifestes et s'arrête")
     ap.add_argument("--participant", help="jeu à sujets : identifiant (sans sub-), défaut le premier de participants.tsv")
+    ap.add_argument("--variante", help="variante de la loi courante, ex. h1.5 (épaisseur H de la couche qui croît x 1,5) : "
+                    "run <label>h15, simulation-h15.toml et .tsv ; pas de calage")
     ap.add_argument("--passe", type=int, default=1, help="passe de calage (executer, measure, caler ; run-<label>p<n>)")
     ap.add_argument("--nom", action="store_true", help="affiche le nom du jeu de chaque manifeste et s'arrête")
     args = ap.parse_args(argv)
     try:
         ms = [choisir_participant(lire(p), args.participant) for p in args.manifestes]
+        if args.variante:
+            if not re.fullmatch(r"h[0-9]+(\.[0-9]+)?", args.variante):
+                raise ManifesteInvalide(f"--variante {args.variante} : attendu h<facteur>, ex. h1.5")
+            for m in ms:
+                m["_variante"] = {"nom": args.variante.replace(".", ""), "facteur_h": float(args.variante[1:])}
     except ManifesteInvalide as e:
         print(f"manifeste invalide : {e}", file=sys.stderr)
         return 2
@@ -708,7 +735,7 @@ def main(argv=None):
                 rc |= executer(m, args.travail, args.passe)
             elif e == "measure":
                 rc |= measure(m, args.travail, args.passe)
-            elif e == "caler":
+            elif e == "caler" and not m.get("_variante"):
                 caler(m, args.travail, args.passe)
             elif e == "report":
                 rc |= report(m, args.travail, args.envoi)
