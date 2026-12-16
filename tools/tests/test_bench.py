@@ -169,6 +169,15 @@ class Calage(unittest.TestCase):
             self.assertTrue((j / "simulation_p1.toml").is_file())
             self.assertFalse((j / "cale.ok").exists())
 
+    def test_pas_de_double_calage(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            m, j = self._jeu(d, [1.0, 0.81, 0.64, 0.64, 0.5, 0.25])
+            bench.caler(m, d, 1)
+            a1 = bench.lire_loi(j / "simulation.toml")[1]
+            bench.caler(m, d, 1)
+            self.assertEqual(bench.lire_loi(j / "simulation.toml")[1], a1)
+
     def test_cale_sous_5_pourcent(self):
         import tempfile
         with tempfile.TemporaryDirectory() as d:
