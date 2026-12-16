@@ -15,9 +15,11 @@ manifeste TOML par jeu (benchmarks/<jeu>.toml ; spécification : docs/benchmark.
   mesh      `gyroxide mesh` + `gyroxide clean` à l'âge de départ (`maillage.depart`) ; rien pour un maillage existant
   simulate  commande `bin/lance` de la simulation (jamais exécutée ici : un calcul long attend le message écrit de François) ;
             `simulation.temps = "aire_atlas"` : écrit d'abord simulation.toml, loi de croissance tabulée propre au jeu
+  executer  la simulation de la passe (--passe n), ici même : à lancer dans un calcul de `bin/lance` (tools/bench_calage.sh)
   measure   mesures par âge (scorecard de `gyroxide eval` ; ligne de référence « âge précédent contre âge » pour un atlas à
             correspondance de sommets ; `cible = "atlas_dhcp"` ; contrôle des surfaces contre `surfaces.controle`, ICP rigide,
             controle.tsv) ; comparées à la référence du manifeste s'il y en a une
+  caler     calage de la loi après la passe n : (1 + a_k) x sqrt(A_atlas / A_sim) à chaque âge ; cale.ok sous 5 % d'écart
   report    tableau TSV par âge (<travail>/<jeu>/rapport.tsv) ; --envoi copie <travail>/<jeu> (hors source) sur Garage
 
 Temps : t = (âge - âge_0) / (âge_1 - âge_0), âge_0 et âge_1 les bornes `temps.debut`, `temps.fin` du manifeste, dans l'unité
@@ -39,7 +41,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 UNITES = {"SG": "semaines de gestation", "JG": "jours de gestation", "JPN": "jours postnatals"}
-ETAPES = ["plan", "fetch", "bids", "surfaces", "mesh", "simulate", "measure", "report"]
+ETAPES = ["plan", "fetch", "bids", "surfaces", "mesh", "simulate", "executer", "measure", "caler", "report"]
 STATUTS = {"valide", "brouillon"}
 # Cible des tables de labels : la segmentation d'entrée de `surfx run --bids` (BOUNTI-19, table `bounti19` de
 # surfoxide-mask), `derivatives/medx-bounti/sub-X/ses-Y/anat/sub-X_ses-Y_desc-bounti_dseg.nii.gz`. Une classe latéralisée
@@ -363,9 +365,12 @@ def loi_aire_atlas(m, travail):
     return ts, ex, hs
 
 
-def config_simulation(m, travail):
+def config_simulation(m, travail, refaire=False):
     """Écrit <travail>/<jeu>/simulation.toml : tallinen2016 (`gyroxide preset`), loi [schedule] remplacée par la loi tabulée
-    du jeu ; rend son chemin."""
+    du jeu ; rend son chemin. Une loi déjà écrite (éventuellement recalée par `caler`) est gardée, sauf `refaire`."""
+    p = dossier_jeu(m, travail) / "simulation.toml"
+    if p.is_file() and not refaire:
+        return p
     ts, ex, hs = loi_aire_atlas(m, travail)
     base = subprocess.run([gyroxide_exe(), "preset", "tallinen2016"], capture_output=True, text=True, check=True).stdout
     debut, fin = base.index("[schedule]"), base.index("\n[", base.index("[schedule]") + 1)
@@ -374,9 +379,75 @@ def config_simulation(m, travail):
            f"t = {ts}\na = {ex}\nh = {hs}\n")
     if m["temps"]["unite"] == "SG":
         loi += f"ga_weeks = {[float(a) for a in m['temps']['ages']]}\n"
-    p = dossier_jeu(m, travail) / "simulation.toml"
     p.write_text(base[:debut] + loi + base[fin:])
     return p
+
+
+def label_passe(m, passe):
+    """Label du run de la passe de calage `passe` (1 : le label du manifeste ; n > 1 : <label>p<n>)."""
+    lab = m["simulation"]["label"]
+    return lab if passe <= 1 else f"{lab}p{passe}"
+
+
+def run_dir(m, travail, passe):
+    sub, a0 = participant(m), m.get("maillage", {}).get("depart", m["temps"]["ages"][0])
+    return (dossier_jeu(m, travail) / "bids" / "derivatives" / "gyroxide" / f"sub-{sub}" / f"ses-{a0}" / "anat"
+            / f"run-{label_passe(m, passe)}")
+
+
+def executer(m, travail, passe):
+    """Simulation de la passe, ici même (dans un calcul de `bin/lance`) : la commande du manifeste avec l'exécutable gyroxide
+    et le label de la passe ; rien si ce run est déjà fini (status.json « done »)."""
+    st = run_dir(m, travail, passe) / "status.json"
+    if st.is_file() and json.loads(st.read_text()).get("state") == "done":
+        print(f"executer : passe {passe} déjà faite ({st.parent})")
+        return 0
+    config_simulation(m, travail)
+    cmd = commandes(m, travail, "")["simulate"][0]
+    cmd = cmd[cmd.index(" -- ") + 4:].strip("'")  # la commande passée à bin/lance
+    args = shlex.split(cmd.replace("cargo run --release -p gyroxide-cli --", shlex.quote(gyroxide_exe())))
+    args = [label_passe(m, passe) if (i > 0 and args[i - 1] == "--label") else x for i, x in enumerate(args)]
+    if (st.parent).is_dir():
+        shutil.rmtree(st.parent)  # passe interrompue : on la refait
+    print("executer : " + " ".join(args), flush=True)
+    return subprocess.run(args).returncode
+
+
+def lire_loi(path):
+    with open(path, "rb") as f:
+        sch = tomllib.load(f)["schedule"]
+    return sch["t"], sch["a"], sch["h"]
+
+
+def caler(m, travail, passe, tolerance=0.05):
+    """Calage de la loi après la passe `passe` (décision de François du 16 décembre, « caler a(t) sur l'aire obtenue ») :
+    à chaque nœud k (un âge de l'atlas), l'étirement 1 + a_k est multiplié par sqrt(A_atlas / A_sim), l'aire suivant le
+    carré de l'étirement ; la loi de la passe est gardée (simulation_p<n>.toml). Écrit cale.ok et ne change rien si l'écart
+    d'aire est sous `tolerance` à chaque âge. Rend l'écart maximal."""
+    d = dossier_jeu(m, travail)
+    tsv = d / f"simulation_p{passe}.tsv"
+    lignes = list(csv.DictReader(open(tsv), delimiter="\t"))
+    ecart = max(abs(float(r["rapport_aire"]) - 1.0) for r in lignes)
+    ok = d / "cale.ok"
+    if ecart < tolerance:
+        ok.write_text(f"passe {passe} : écart d'aire maximal {ecart:.3f} < {tolerance}\n")
+        print(f"caler : passe {passe}, écart d'aire maximal {ecart:.3f} : calé")
+        return ecart
+    ok.unlink(missing_ok=True)
+    conf = d / "simulation.toml"
+    ts, ex, hs = lire_loi(conf)
+    shutil.copy(conf, d / f"simulation_p{passe}.toml")
+    rapport = {round(float(r["t_atlas"]), 4): float(r["rapport_aire"]) for r in lignes}
+    nouveau = []
+    for t, a in zip(ts, ex):
+        r = rapport.get(round(t, 4))
+        nouveau.append(round((1.0 + a) / r ** 0.5 - 1.0, 6) if r else a)
+    texte = conf.read_text()
+    i = texte.index("\na = ") + 1
+    j = texte.index("\n", i)
+    conf.write_text(texte[:i] + f"a = {nouveau}" + f"  # recalée après la passe {passe}" + texte[j:])
+    print(f"caler : passe {passe}, écart d'aire maximal {ecart:.3f} : loi recalée, a(1) {ex[-1]:.3f} -> {nouveau[-1]:.3f}")
+    return ecart
 
 
 def gyroxide_exe():
@@ -402,7 +473,7 @@ def mesh(m, travail):
     return 0
 
 
-def measure(m, travail):
+def measure(m, travail, passe=1):
     """Mesures par âge. Atlas à correspondance de sommets au format dHCP : ligne de référence de `gyroxide eval
     --persistence` (âge précédent contre âge), comparée à la référence du manifeste (`mesure.reference`)."""
     sys.path.insert(0, str(ROOT / "tools"))
@@ -412,7 +483,7 @@ def measure(m, travail):
     d.mkdir(parents=True, exist_ok=True)
     rc = controle_surfaces(m, travail) if m.get("surfaces", {}).get("controle") else 0
     if m.get("simulation", {}).get("label"):
-        rc |= mesure_simulation(m, travail)
+        rc |= mesure_simulation(m, travail, passe)
     if mes.get("cible") == "atlas_dhcp":
         return rc | mesure_contre_dhcp(m, travail, d, scorecard)
     if mes.get("ligne_reference") != "persistence":
@@ -432,14 +503,14 @@ def measure(m, travail):
     return 1 if echecs else 0
 
 
-def mesure_simulation(m, travail):
+def mesure_simulation(m, travail, passe=1):
     """Simulation (run-<simulation.label>) contre l'atlas à chaque âge : sortie de la simulation au temps normalisé le plus
     proche de celui de l'âge, grandeurs intrinsèques des deux surfaces (la triangulation n'est pas commune) :
     <travail>/<jeu>/simulation.tsv."""
     d, sub = dossier_jeu(m, travail), participant(m)
     cote = m.get("surfaces", {}).get("cote", "L")
     a0 = m.get("maillage", {}).get("depart", m["temps"]["ages"][0])
-    run = d / "bids" / "derivatives" / "gyroxide" / f"sub-{sub}" / f"ses-{a0}" / "anat" / f"run-{m['simulation']['label']}"
+    run = run_dir(m, travail, passe)
     seq = run / "sequence.tsv"
     if not seq.is_file():
         print(f"measure : simulation absente ({seq})")
@@ -455,6 +526,7 @@ def mesure_simulation(m, travail):
         lignes.append(f"{a}\t{t:.4f}\t{ts:.4f}\t{at['aire_mm2']:.1f}\t{sm['aire_mm2']:.1f}\t{sm['aire_mm2'] / at['aire_mm2']:.3f}\t"
                       f"{at['gi']:.3f}\t{sm['gi']:.3f}\t{sm['gi'] / at['gi']:.3f}")
     (d / "simulation.tsv").write_text("\n".join(lignes) + "\n")
+    (d / f"simulation_p{passe}.tsv").write_text("\n".join(lignes) + "\n")
     print(f"measure : simulation contre l'atlas, {len(lignes) - 1} âges, {d / 'simulation.tsv'}")
     return 0
 
@@ -553,12 +625,18 @@ def main(argv=None):
     ap.add_argument("--machine", default=os.environ.get("OXIDE_MACHINE", "pgx"), help="machine de la simulation (bin/lance)")
     ap.add_argument("--envoi", action="store_true", help="report : copie les sorties sur garage:dev-oxide/bench/<jeu>")
     ap.add_argument("--verifier", action="store_true", help="vérifie les manifestes et s'arrête")
+    ap.add_argument("--passe", type=int, default=1, help="passe de calage (executer, measure, caler ; run-<label>p<n>)")
+    ap.add_argument("--nom", action="store_true", help="affiche le nom du jeu de chaque manifeste et s'arrête")
     args = ap.parse_args(argv)
     try:
         ms = [lire(p) for p in args.manifestes]
     except ManifesteInvalide as e:
         print(f"manifeste invalide : {e}", file=sys.stderr)
         return 2
+    if args.nom:
+        for m in ms:
+            print(m["jeu"]["nom"])
+        return 0
     if args.verifier:
         for m in ms:
             print(f"{m['_chemin']} : valide ({m['jeu']['statut']})")
@@ -585,8 +663,12 @@ def main(argv=None):
                     print(f"[simulate] loi de croissance : {config_simulation(m, args.travail)}")
                 for c in commandes(m, args.travail, args.machine)[e]:
                     print(f"[{e}] {c}")
+            elif e == "executer":
+                rc |= executer(m, args.travail, args.passe)
             elif e == "measure":
-                rc |= measure(m, args.travail)
+                rc |= measure(m, args.travail, args.passe)
+            elif e == "caler":
+                caler(m, args.travail, args.passe)
             elif e == "report":
                 rc |= report(m, args.travail, args.envoi)
     return rc

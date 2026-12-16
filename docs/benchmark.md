@@ -217,6 +217,21 @@ ils mesurent le coût, pas le développement. Pour l'article, chaque jeu simule 
   Arêtes surfx de 0,3 mm ; 16 semaines ; maillage SG 21 : 84 331 nœuds ; loi a(1) = 1,58 ; 12,4 ms/pas, environ 645 000 pas.
 - `macaque-rhesus.toml` : simulation complète ajoutée (loi a(1) = 1,31 entre G85 et G135).
 
+## Calage de la loi de croissance (décision de François du 16 décembre)
+
+Les simulations complètes du 15 décembre suivaient l'indice de gyrification de l'atlas à 5–15 % près, mais leur aire n'atteignait
+que la moitié de celle de l'atlas au dernier âge : la croissance est limitée à la couche corticale et le cœur la retient, si bien
+que (1 + a)² = A(âge) / A(âge₀) sous-estime l'étirement nécessaire. Choix : **caler a(t) sur l'aire obtenue**, le modèle restant
+celui de Tallinen.
+
+- `--etapes caler --passe n` : à chaque nœud k (un âge), 1 + a_k ← (1 + a_k) · sqrt(A_atlas / A_sim), A_sim mesurée à la passe n
+  (`simulation_p<n>.tsv`) ; la loi de la passe est gardée (`simulation_p<n>.toml`) ; sous 5 % d'écart d'aire à chaque âge, la loi
+  n'est plus changée et `cale.ok` est écrit.
+- `--etapes executer --passe n` : la simulation de la passe ici même (run `<label>` à la passe 1, `<label>p<n>` ensuite).
+- `tools/bench_calage.sh <manifeste> [N]` enchaîne les passes (simulation, mesure, calage, envoi sur Garage) jusqu'au calage ou à
+  N passes ; une passe déjà faite n'est pas refaite (la passe 1 du CRL, du macaque et du furet est celle du 15 décembre).
+- L'indice de gyrification reste dans `simulation_p<n>.tsv` pour voir l'effet du calage sur le plissement.
+
 ## Reste à faire
 
 - Mesures Toro (courbure moyenne H, gaussienne K, seconde direction principale ; E126/E127, autre fil) : à brancher dans

@@ -144,6 +144,44 @@ class Mirtk(unittest.TestCase):
             np.testing.assert_allclose(bench.echelle_mirtk(f.name), [1.588, 1.636, 1.709])
 
 
+class Calage(unittest.TestCase):
+    def _jeu(self, d, rapports):
+        import shutil
+        m = bench.lire(ROOT / "benchmarks/furet-ohsu.toml")
+        j = Path(d) / "furet-ohsu"
+        j.mkdir()
+        ts = [0.0, 0.2, 0.4, 0.6, 0.8, 1.0]
+        (j / "simulation.toml").write_text(f"[dynamics]\nt_end = 1.0\n\n[schedule]\nlaw = \"tabulated\"\nt = {ts}\n"
+                                           "a = [0.0, 0.3, 0.6, 0.9, 1.2, 1.5]\nh = [0.084, 0.0756, 0.0672, 0.0588, 0.0504, 0.042]\n")
+        (j / "simulation_p1.tsv").write_text("age\tt_atlas\trapport_aire\n" + "".join(
+            f"{a}\t{t:.4f}\t{r}\n" for a, t, r in zip(m["temps"]["ages"], ts, rapports)))
+        return m, j
+
+    def test_recale_l_etirement(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            m, j = self._jeu(d, [1.0, 0.81, 0.64, 0.64, 0.5, 0.25])
+            e = bench.caler(m, d, 1)
+            self.assertAlmostEqual(e, 0.75)
+            _, a, h = bench.lire_loi(j / "simulation.toml")
+            np.testing.assert_allclose(a, [0.0, 1.3 / 0.9 - 1, 1.6 / 0.8 - 1, 1.9 / 0.8 - 1, 2.2 / 0.5 ** 0.5 - 1, 2.5 / 0.5 - 1],
+                                       atol=1e-6)
+            self.assertTrue((j / "simulation_p1.toml").is_file())
+            self.assertFalse((j / "cale.ok").exists())
+
+    def test_cale_sous_5_pourcent(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            m, j = self._jeu(d, [1.0, 0.98, 1.03, 0.97, 1.04, 0.96])
+            bench.caler(m, d, 1)
+            self.assertTrue((j / "cale.ok").is_file())
+            self.assertEqual(bench.lire_loi(j / "simulation.toml")[1], [0.0, 0.3, 0.6, 0.9, 1.2, 1.5])
+
+    def test_label_passe(self):
+        m = bench.lire(ROOT / "benchmarks/crl.toml")
+        self.assertEqual((bench.label_passe(m, 1), bench.label_passe(m, 3)), ("complet", "completp3"))
+
+
 class Sorties(unittest.TestCase):
     def test_provenance_et_rapport(self):
         m = bench.lire(ROOT / "benchmarks/dhcp.toml")
