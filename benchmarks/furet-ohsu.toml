@@ -1,10 +1,10 @@
-# Atlas postnatal du furet OHSU : E133. Labels de Template_Labels.txt (ITK-SNAP) ; pas de label de substance blanche
-# (à déduire : cerveau moins les structures étiquetées), pas de surfaces.
+# Atlas postnatal du furet OHSU : E133. Labels de Template_Labels.txt (ITK-SNAP, 19 codes, 15 présents) : le « subplate » (2)
+# couvre toute la substance blanche sous la plaque corticale ; pas de label de LCS ; pas de surfaces. Voxels de 0,25 mm.
 [jeu]
 nom = "furet-ohsu"
 espece = "furet"
 description = "Atlas OHSU du furet, T2w et labels, jours postnatals 8 à 38"
-statut = "brouillon"
+statut = "valide"
 licence = "à vérifier (OHSU Ferret Atlas)"
 
 [temps]
@@ -21,14 +21,36 @@ labels = "P{age}_labelmap.nii.gz"
 [surfaces]
 fournies = false
 cote = "L"
+# résolution relative : voxels de 0,25 mm (0,8 pour CRL, 0,5 pour le macaque) : arêtes de 0,18 mm (environ 0,7 voxel)
+options_surfx = ["--edge", "0.18"]
 
 [labels]
-1 = "cortex"            # corticalplate
-2 = "substance_blanche" # subplate
-3 = "ventricule_lateral"
-4 = "cervelet"
-6 = "noyaux_gris"       # caudate
+1 = "cortex"              # corticalplate
+2 = "substance_blanche"   # subplate (toute la substance blanche)
+3 = "ventricule_lateral"  # vent
+4 = "cervelet"            # cerebellum
+5 = "substance_blanche"   # hippocampus
+6 = "noyaux_gris"         # caudate
 7 = "thalamus"
-9 = "noyaux_gris"       # putamen
-11 = "noyaux_gris"      # GP
-12 = "tronc"
+8 = "noyaux_gris"         # claustrum
+9 = "noyaux_gris"         # putamen
+10 = "noyaux_gris"        # hypothalamus
+11 = "noyaux_gris"        # GP
+12 = "tronc"              # brainstem
+13 = "noyaux_gris"        # VP_Acb
+14 = "substance_blanche"  # septal nucleus
+15 = "noyaux_gris"        # SThN
+16 = "substance_blanche"  # amygdala
+17 = "substance_blanche"  # GMAT (matrice germinale, P8 seulement)
+18 = "thalamus"           # LGN (absent des cartes)
+19 = "cortex"             # V1 (absent des cartes)
+
+[maillage]
+depart = 8
+
+[simulation]
+# simulation complète jusqu'à t = 1 (dernier âge de l'atlas) : tallinen2016, loi de croissance tabulée propre au jeu (l'aire
+# piale de l'atlas entre âges, docs/benchmark.md), croissance uniforme, sans plan médian
+temps = "aire_atlas"
+label = "complet"
+commande = "{gyroxide} run --bids {bids} --participant {participant} --session {age0} --label complet --hemi {cote} --mesh-desc clean --config {config} --uniform-growth --no-midplane"

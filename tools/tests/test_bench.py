@@ -102,6 +102,37 @@ class Crl(unittest.TestCase):
         self.assertTrue(c["mesh"][1].startswith("gyroxide clean /tmp/t/crl/bids/derivatives/gyroxide/sub-crl/ses-21"))
 
 
+class LoiAire(unittest.TestCase):
+    def test_loi_suit_l_aire(self):
+        m = bench.lire(ROOT / "benchmarks/macaque-onprc.toml")
+        aires = {a: 1000.0 * (1 + i) for i, a in enumerate(m["temps"]["ages"])}
+        orig = bench.intrinseques
+        bench.intrinseques = lambda p: {"aire_mm2": aires[int(str(p).split("ses-")[1].split("/")[0])]}
+        try:
+            ts, ex, hs = bench.loi_aire_atlas(m, "/tmp/t")
+        finally:
+            bench.intrinseques = orig
+        self.assertEqual((ts[0], ts[-1]), (0.0, 1.0))
+        for (a, x) in zip(m["temps"]["ages"], ex):
+            self.assertAlmostEqual((1 + x) ** 2, aires[a] / aires[85], places=4)
+        self.assertAlmostEqual(hs[-1], 0.042)
+
+    def test_intrinseques_sphere(self):
+        import nibabel as nib
+        import tempfile
+        u, v = np.meshgrid(np.linspace(0.05, np.pi - 0.05, 60), np.linspace(0, 2 * np.pi, 120, endpoint=False))
+        p = np.stack([np.sin(u) * np.cos(v), np.sin(u) * np.sin(v), np.cos(u)], -1).reshape(-1, 3) * 10
+        from scipy.spatial import ConvexHull
+        f = ConvexHull(p).simplices.astype(np.int32)
+        g = nib.gifti.GiftiImage(darrays=[nib.gifti.GiftiDataArray(p.astype(np.float32), intent="NIFTI_INTENT_POINTSET"),
+                                          nib.gifti.GiftiDataArray(f, intent="NIFTI_INTENT_TRIANGLE")])
+        with tempfile.TemporaryDirectory() as d:
+            nib.save(g, f"{d}/s.surf.gii")
+            r = bench.intrinseques(f"{d}/s.surf.gii")
+        self.assertAlmostEqual(r["gi"], 1.0, places=6)
+        self.assertAlmostEqual(r["aire_mm2"] / (4 * np.pi * 100), 1.0, delta=0.02)
+
+
 class Sorties(unittest.TestCase):
     def test_provenance_et_rapport(self):
         m = bench.lire(ROOT / "benchmarks/dhcp.toml")
