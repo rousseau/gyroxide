@@ -133,6 +133,17 @@ class LoiAire(unittest.TestCase):
         self.assertAlmostEqual(r["aire_mm2"] / (4 * np.pi * 100), 1.0, delta=0.02)
 
 
+class Mirtk(unittest.TestCase):
+    def test_echelle_mirtk(self):
+        import struct
+        import tempfile
+        par = [0, 0, 0, 0, 0, 0, 158.8, 163.6, 170.9, 0, 0, 0]
+        with tempfile.NamedTemporaryFile(suffix=".dof") as f:
+            f.write(b"\x00\x0co\x9f\x00\x00\x00\x03\x00\x00\x00\x0c" + struct.pack(">12d", *par))
+            f.flush()
+            np.testing.assert_allclose(bench.echelle_mirtk(f.name), [1.588, 1.636, 1.709])
+
+
 class Sorties(unittest.TestCase):
     def test_provenance_et_rapport(self):
         m = bench.lire(ROOT / "benchmarks/dhcp.toml")

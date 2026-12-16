@@ -251,13 +251,25 @@ def fetch(m, travail):
     src = source_locale(m, travail)
     if not src.is_dir() or not any(src.iterdir()):
         src.mkdir(parents=True, exist_ok=True)
-        subprocess.run(["rclone", "copy", m["donnees"]["source"], str(src)], check=True)
+        filtres = [x for motif_ in m["donnees"].get("inclure", []) for x in ("--include", motif_)]
+        subprocess.run(["rclone", "copy", m["donnees"]["source"], str(src)] + filtres, check=True)
     d = dossier_jeu(m, travail)
     d.mkdir(parents=True, exist_ok=True)
     prov = provenance(m, src)
     (d / "provenance.json").write_text(json.dumps(prov, indent=1, ensure_ascii=False) + "\n")
     print(f"fetch : {len(prov['fichiers'])} fichiers, provenance {d / 'provenance.json'}")
     return prov
+
+
+def echelle_mirtk(path):
+    """Facteurs d'échelle (sx, sy, sz, sans unité) d'une transformation affine MIRTK (.dof binaire : en-tête de 12 octets,
+    puis 12 paramètres float64 gros-boutiste tx, ty, tz, rx, ry, rz, sx, sy, sz (en %), cisaillements)."""
+    import numpy as np
+    b = open(path, "rb").read()
+    v = np.frombuffer(b[12:12 + 12 * 8], dtype=">f8")
+    if np.any(v[3:6]) or np.any(v[9:12]):
+        raise ValueError(f"{path} : rotation ou cisaillement non nuls, non pris en charge")
+    return v[6:9] / 100.0
 
 
 def bids(m, travail):
@@ -276,10 +288,15 @@ def bids(m, travail):
         seg = d / "derivatives" / "medx-bounti" / f"sub-{jeu}" / f"ses-{a}" / "anat"
         anat.mkdir(parents=True, exist_ok=True)
         seg.mkdir(parents=True, exist_ok=True)
-        nib.save(nib.load(src / motif(vol["t2w"], a)), anat / f"sub-{jeu}_ses-{a}_T2w.nii.gz")
-        lab = nib.load(src / motif(vol["labels"], a))
-        out = remapper(np.rint(lab.get_fdata()).astype(int), table, lab.affine)
-        nib.save(nib.Nifti1Image(out, lab.affine), seg / f"sub-{jeu}_ses-{a}_desc-bounti_dseg.nii.gz")
+        t2, lab = nib.load(src / motif(vol["t2w"], a)), nib.load(src / motif(vol["labels"], a))
+        aff_t2, aff_lab = t2.affine, lab.affine
+        if vol.get("echelle_mirtk"):
+            # atlas dans un espace commun mis à l'échelle (dHCP volumétrique) : retour à la taille native de l'âge
+            inv = np.diag(list(1.0 / echelle_mirtk(src / motif(vol["echelle_mirtk"], a))) + [1.0])
+            aff_t2, aff_lab = inv @ aff_t2, inv @ aff_lab
+        nib.save(nib.Nifti1Image(np.asanyarray(t2.dataobj), aff_t2), anat / f"sub-{jeu}_ses-{a}_T2w.nii.gz")
+        out = remapper(np.rint(lab.get_fdata()).astype(int), table, aff_lab)
+        nib.save(nib.Nifti1Image(out, aff_lab), seg / f"sub-{jeu}_ses-{a}_desc-bounti_dseg.nii.gz")
     print(f"bids : {len(m['temps']['ages'])} séances dans {d}")
     return 0
 

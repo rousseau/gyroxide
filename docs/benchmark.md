@@ -208,6 +208,15 @@ ils mesurent le coût, pas le développement. Pour l'article, chaque jeu simule 
 - **Coût** (essais de 2 000 pas, PGX, en parallèle d'E125) : CRL 51 ms/pas et 392 000 pas jusqu'à t = 1 (≈ 5,6 h) ; macaque
   41 ms/pas et 308 000 pas (≈ 3,5 h) ; furet 39 ms/pas et 238 000 pas (≈ 2,6 h). Le contact coûtera plus une fois plissé.
 
+## dHCP volumétrique et rhesus-fetal (16 décembre 2026)
+
+- `dhcp-volumetrique.toml` : l'atlas volumétrique dHCP (T2w, tissus dhcp-19 = codes BOUNTI-19) passe par la même chaîne que les
+  autres jeux, référence humaine du benchmark. **Piège** : les 16 semaines sont dans un espace commun mis à l'échelle (environ
+  300 mL chacune) ; `donnees.volumes.echelle_mirtk` lit l'échelle de chaque semaine dans les affines MIRTK fournies
+  (`transformations/affine-<w>.dof`, sx, sy, sz en %) et ramène les volumes à leur taille native (68 mL à SG 21, 364 mL à SG 36).
+  Arêtes surfx de 0,3 mm ; 16 semaines ; maillage SG 21 : 84 331 nœuds ; loi a(1) = 1,58 ; 12,4 ms/pas, environ 645 000 pas.
+- `macaque-rhesus.toml` : simulation complète ajoutée (loi a(1) = 1,31 entre G85 et G135).
+
 ## Reste à faire
 
 - Mesures Toro (courbure moyenne H, gaussienne K, seconde direction principale ; E126/E127, autre fil) : à brancher dans
