@@ -435,6 +435,10 @@ def caler(m, travail, passe, tolerance=0.05):
         return ecart
     ok.unlink(missing_ok=True)
     conf = d / "simulation.toml"
+    if (d / f"simulation_p{passe}.toml").is_file():
+        # déjà recalée après cette passe (calcul relancé) : ne pas recaler deux fois
+        print(f"caler : passe {passe}, loi déjà recalée (simulation_p{passe}.toml), inchangée")
+        return ecart
     ts, ex, hs = lire_loi(conf)
     shutil.copy(conf, d / f"simulation_p{passe}.toml")
     rapport = {round(float(r["t_atlas"]), 4): float(r["rapport_aire"]) for r in lignes}
@@ -544,7 +548,11 @@ def controle_surfaces(m, travail):
         pre = anat / f"ses-{a}" / "anat" / f"sub-{sub}_ses-{a}_hemi-{cote}"
         ref = source_locale(m, travail) / motif(surf["controle"], a, cote=cote)
         pial, white = Path(f"{pre}_pial.surf.gii"), Path(f"{pre}_white.surf.gii")
-        if not (pial.is_file() and white.is_file() and ref.is_file()):
+        if not ref.is_file():
+            # copie sans source/ (calcul sur une autre machine, données rapatriées de Garage) : contrôle sauté
+            print(f"measure : contrôle, âge {a} : surface de référence absente ({ref}), contrôle sauté")
+            continue
+        if not (pial.is_file() and white.is_file()):
             print(f"measure : contrôle, âge {a} : surface absente")
             rc = 1
             continue
