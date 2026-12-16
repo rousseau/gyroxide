@@ -9,6 +9,8 @@ W=${OXIDE_BENCH:-$HOME/scratch/oxide-bench-jeux}
 J=$(python3 tools/bench.py "$M" --nom) || exit 2
 cargo build --release -p gyroxide-cli || exit 2
 export GYROXIDE=${CARGO_TARGET_DIR:-$PWD/target}/release/gyroxide
+# atlas dHCP de surfaces (mesure contre dHCP) : le worktree jetable de bin/lance n'a pas data/
+export OXIDE_DHCP_ATLAS=${OXIDE_DHCP_ATLAS:-$HOME/Exp/oxide/gyroxide/data/atlas_dhcp}
 if [ ! -d "$W/$J/bids" ]; then
     rclone copy "garage:dev-oxide/bench/$J" "$W/$J" --exclude 'calculs/**' || exit 3
 fi
