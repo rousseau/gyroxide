@@ -114,8 +114,39 @@ def temps_normalise(m, age):
 
 
 def motif(gabarit, age, **kw):
-    """Remplace {age} (et {cote}, {participant}…) dans un gabarit de nom de fichier."""
+    """Remplace {age} (et {cote}, {participant}, {session}…) dans un gabarit de nom de fichier."""
     return gabarit.format(age=age, **kw)
+
+
+def contexte(m, age):
+    """Champs de gabarit propres à un jeu à sujets (`donnees.participants`) : participant et séance de l'âge."""
+    if "_participant" not in m:
+        return {}
+    return {"participant": m["_participant"], "session": m["_seances"][age]}
+
+
+def choisir_participant(m, pid=None):
+    """Jeu à sujets (Babofet) : les participants sont lus dans le participants.tsv du jeu (jamais dans ce dépôt public),
+    les âges et les séances dans sub-<id>_sessions.tsv (colonnes session_id, gestational_age). Le jeu devient
+    <nom>-<id> (dossiers locaux et Garage, privés). Sans `pid`, le premier participant."""
+    d = m["donnees"]
+    if "participants" not in d:
+        return m
+    def lire_tsv(chemin):
+        t = subprocess.run(["rclone", "cat", f"{d['source']}/{chemin}"], capture_output=True, text=True, check=True).stdout
+        return list(csv.DictReader(t.splitlines(), delimiter="\t"))
+    ids = [r["participant_id"].removeprefix("sub-") for r in lire_tsv(d["participants"])]
+    pid = pid or ids[0]
+    if pid not in ids:
+        sys.exit(f"participant {pid} absent de {d['participants']} ({len(ids)} participants)")
+    seances = lire_tsv(d["seances"].format(participant=pid))
+    m["_participant"] = pid
+    m["_seances"] = {int(round(float(r["gestational_age"]))): r["session_id"].removeprefix("ses-") for r in seances}
+    m["temps"]["ages"] = sorted(m["_seances"])
+    m["jeu"]["nom"] = f"{m['jeu']['nom']}-{pid}"
+    if "inclure" in d:
+        d["inclure"] = [x.format(participant=pid) for x in d["inclure"]]
+    return m
 
 
 def table_labels(m):
@@ -290,7 +321,8 @@ def bids(m, travail):
         seg = d / "derivatives" / "medx-bounti" / f"sub-{jeu}" / f"ses-{a}" / "anat"
         anat.mkdir(parents=True, exist_ok=True)
         seg.mkdir(parents=True, exist_ok=True)
-        t2, lab = nib.load(src / motif(vol["t2w"], a)), nib.load(src / motif(vol["labels"], a))
+        ctx = contexte(m, a)
+        t2, lab = nib.load(src / motif(vol["t2w"], a, **ctx)), nib.load(src / motif(vol["labels"], a, **ctx))
         aff_t2, aff_lab = t2.affine, lab.affine
         if vol.get("echelle_mirtk"):
             # atlas dans un espace commun mis à l'échelle (dHCP volumétrique) : retour à la taille native de l'âge
@@ -625,11 +657,12 @@ def main(argv=None):
     ap.add_argument("--machine", default=os.environ.get("OXIDE_MACHINE", "pgx"), help="machine de la simulation (bin/lance)")
     ap.add_argument("--envoi", action="store_true", help="report : copie les sorties sur garage:dev-oxide/bench/<jeu>")
     ap.add_argument("--verifier", action="store_true", help="vérifie les manifestes et s'arrête")
+    ap.add_argument("--participant", help="jeu à sujets : identifiant (sans sub-), défaut le premier de participants.tsv")
     ap.add_argument("--passe", type=int, default=1, help="passe de calage (executer, measure, caler ; run-<label>p<n>)")
     ap.add_argument("--nom", action="store_true", help="affiche le nom du jeu de chaque manifeste et s'arrête")
     args = ap.parse_args(argv)
     try:
-        ms = [lire(p) for p in args.manifestes]
+        ms = [choisir_participant(lire(p), args.participant) for p in args.manifestes]
     except ManifesteInvalide as e:
         print(f"manifeste invalide : {e}", file=sys.stderr)
         return 2

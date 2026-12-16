@@ -108,7 +108,7 @@ gyroxide et de surfoxide. Envoyée sur Garage avec les mesures et le rapport.
 | `macaque-onprc.toml` | macaque rhésus ONPRC 2.0 | JG 85–155 (7 âges) | `garage:atlas/animal/onprc-fetal-macaque-2.0` | valide (E132) |
 | `macaque-rhesus.toml` | macaque rhésus fœtal (rhesus-fetal), T2w + labels 2019 | JG 85, 110, 135 | `garage:atlas/animal/rhesus-fetal` | valide (E132) |
 | `furet-ohsu.toml` | furet OHSU | JPN 8–38 (6 âges) | `garage:atlas/animal/ohsu-ferret` | valide (E133) |
-| `babofet.toml` | Babofet, babouin fœtal longitudinal | JG 92–155 (premier sujet) | `garage:animal-baboon-fetal` | brouillon (E134) |
+| `babofet.toml` | Babofet, babouin fœtal longitudinal | JG 92–155 (premier sujet) | `garage:animal-baboon-fetal` | valide (E134) |
 
 ## Validation sur dHCP (15 décembre 2026, PGX)
 
@@ -231,6 +231,16 @@ celui de Tallinen.
 - `tools/bench_calage.sh <manifeste> [N]` enchaîne les passes (simulation, mesure, calage, envoi sur Garage) jusqu'au calage ou à
   N passes ; une passe déjà faite n'est pas refaite (la passe 1 du CRL, du macaque et du furet est celle du 15 décembre).
 - L'indice de gyrification reste dans `simulation_p<n>.tsv` pour voir l'effet du calage sur le plissement.
+
+## Babofet (E134, 16 décembre 2026)
+
+Jeu à sujets : `donnees.participants` (participants.tsv du jeu) et `donnees.seances` (sub-<id>_sessions.tsv : âges et séances) ;
+`--participant <id>` (défaut : le premier) ; le jeu devient `babofet-<id>` (dossiers locaux et Garage, privés). Aucun code de
+sujet dans ce dépôt. Segmentations longiseg (1 LCS, 2 substance blanche, 3 substance grise, 4 ventricule ; non latéralisées) et
+volumes NiftyMIC, même grille de 0,5 mm ; arêtes surfx de 0,35 mm. Premier sujet : 9 séances (JG 92 à 155), toutes de genre 0,
+contrat respecté ; maillage JG 92 : 31 263 nœuds ; loi a(1) = 1,27. Limite : les volumes sont dans la grille de l'atlas
+rhesus-fetal (168 × 206 × 128) ; s'ils y ont été mis à l'échelle, les aires ne sont pas natives (à vérifier avec l'auteur des
+dérivées).
 
 ## Reste à faire
 
