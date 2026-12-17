@@ -197,6 +197,21 @@ class Calage(unittest.TestCase):
             np.testing.assert_allclose(h, [0.126, 0.1134, 0.1008, 0.0882, 0.0756, 0.063])
             self.assertEqual((bench.label_passe(m, 1), bench.label_passe(m, 3)), ("completh15", "completh15p3"))
 
+    def test_resolution_commande(self):
+        import tempfile
+        from unittest import mock
+        m = bench.lire(ROOT / "benchmarks/crl.toml")
+        m["_resolution"] = 0.25
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(bench, "maillage_resolution", return_value=0), \
+                mock.patch.object(bench, "config_simulation"), mock.patch.object(bench, "gyroxide_exe", return_value="/bin/g"), \
+                mock.patch.object(bench.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            self.assertEqual(bench.executer(m, d, 1), 0)
+            args = run.call_args[0][0]
+        self.assertEqual(args[0], "/bin/g")
+        self.assertEqual(args[args.index("--label") + 1], "completr025")
+        self.assertTrue(args[args.index("--output-dir") + 1].endswith("crl/res-0.25"))
+
     def test_label_passe(self):
         m = bench.lire(ROOT / "benchmarks/crl.toml")
         self.assertEqual((bench.label_passe(m, 1), bench.label_passe(m, 3)), ("complet", "completp3"))

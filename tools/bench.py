@@ -489,11 +489,11 @@ def executer(m, travail, passe):
     cmd = commandes(m, travail, "")["simulate"][0]
     if m.get("_variante"):
         cmd = cmd.replace(str(dossier_jeu(m, travail) / "simulation.toml"), str(config_variante(m, travail)))
+    cmd = cmd[cmd.index(" -- ") + 4:].strip("'")  # la commande passée à bin/lance
     if m.get("_resolution") is not None:
         if maillage_resolution(m, travail):
             return 1
         cmd += f" --output-dir {racine_resolution(m, travail)}"
-    cmd = cmd[cmd.index(" -- ") + 4:].strip("'")  # la commande passée à bin/lance
     args = shlex.split(cmd.replace("cargo run --release -p gyroxide-cli --", shlex.quote(gyroxide_exe())))
     args = [label_passe(m, passe) if (i > 0 and args[i - 1] == "--label") else x for i, x in enumerate(args)]
     if (st.parent).is_dir():
