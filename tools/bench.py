@@ -421,6 +421,8 @@ def label_passe(m, passe):
     lab = m["simulation"]["label"]
     if m.get("_variante"):
         lab = lab + m["_variante"]["nom"]
+    if m.get("_resolution") is not None:
+        lab = lab + "r" + str(m["_resolution"]).replace(".", "")
     return lab if passe <= 1 else f"{lab}p{passe}"
 
 
@@ -440,10 +442,40 @@ def config_variante(m, travail):
     return p
 
 
+def racine_resolution(m, travail):
+    """Racine d'étude des sorties d'une résolution de maillage (`--resolution e`) : <travail>/<jeu>/res-<e> ; sans elle, None
+    (sorties dans le BIDS du jeu)."""
+    e = m.get("_resolution")
+    return None if e is None else dossier_jeu(m, travail) / f"res-{e}"
+
+
 def run_dir(m, travail, passe):
     sub, a0 = participant(m), m.get("maillage", {}).get("depart", m["temps"]["ages"][0])
-    return (dossier_jeu(m, travail) / "bids" / "derivatives" / "gyroxide" / f"sub-{sub}" / f"ses-{a0}" / "anat"
-            / f"run-{label_passe(m, passe)}")
+    base = racine_resolution(m, travail) or (dossier_jeu(m, travail) / "bids")
+    return base / "derivatives" / "gyroxide" / f"sub-{sub}" / f"ses-{a0}" / "anat" / f"run-{label_passe(m, passe)}"
+
+
+def maillage_resolution(m, travail):
+    """Sensibilité à la résolution (`--resolution e`) : surfaces surfx de l'âge de départ avec des arêtes de e mm, puis
+    `gyroxide mesh` et `clean`, sous <travail>/<jeu>/res-<e> (--output-dir) : les surfaces de l'atlas servant aux mesures ne
+    changent pas. Rien si le maillage existe déjà."""
+    r, sub = racine_resolution(m, travail), participant(m)
+    a0 = m.get("maillage", {}).get("depart", m["temps"]["ages"][0])
+    cote = m.get("surfaces", {}).get("cote", "L")
+    anat = r / "derivatives" / "gyroxide" / f"sub-{sub}" / f"ses-{a0}" / "anat"
+    pre = f"sub-{sub}_ses-{a0}_hemi-{cote}"
+    if (anat / f"{pre}_desc-clean_tet.vtu").is_file():
+        return 0
+    bids_ = str(dossier_jeu(m, travail) / "bids")
+    for args in ([surfx(), "run", "--bids", bids_, "--participant", sub, "--session", str(a0), "--hemi", cote, "--edge",
+                  str(m["_resolution"]), "--output-dir", str(r)],
+                 [gyroxide_exe(), "mesh", "--bids", bids_, "--participant", sub, "--session", str(a0), "--hemi", cote,
+                  "--output-dir", str(r)],
+                 [gyroxide_exe(), "clean", str(anat / f"{pre}_desc-tetgen_tet.vtu"), str(anat / f"{pre}_desc-clean_tet.vtu")]):
+        if subprocess.run(args).returncode:
+            print("maillage_resolution : échec de " + " ".join(args))
+            return 1
+    return 0
 
 
 def executer(m, travail, passe):
@@ -457,6 +489,10 @@ def executer(m, travail, passe):
     cmd = commandes(m, travail, "")["simulate"][0]
     if m.get("_variante"):
         cmd = cmd.replace(str(dossier_jeu(m, travail) / "simulation.toml"), str(config_variante(m, travail)))
+    if m.get("_resolution") is not None:
+        if maillage_resolution(m, travail):
+            return 1
+        cmd += f" --output-dir {racine_resolution(m, travail)}"
     cmd = cmd[cmd.index(" -- ") + 4:].strip("'")  # la commande passée à bin/lance
     args = shlex.split(cmd.replace("cargo run --release -p gyroxide-cli --", shlex.quote(gyroxide_exe())))
     args = [label_passe(m, passe) if (i > 0 and args[i - 1] == "--label") else x for i, x in enumerate(args)]
@@ -474,7 +510,10 @@ def lire_loi(path):
 
 def prefixe(m):
     """Préfixe des fichiers de la loi : simulation (loi du jeu) ou simulation-<variante>."""
-    return f"simulation-{m['_variante']['nom']}" if m.get("_variante") else "simulation"
+    pre = f"simulation-{m['_variante']['nom']}" if m.get("_variante") else "simulation"
+    if m.get("_resolution") is not None:
+        pre += "-r" + str(m["_resolution"]).replace(".", "")
+    return pre
 
 
 def caler(m, travail, passe, tolerance=0.05):
@@ -589,7 +628,7 @@ def mesure_simulation(m, travail, passe=1):
                       f"{at['gi']:.3f}\t{sm['gi']:.3f}\t{sm['gi'] / at['gi']:.3f}")
     (d / "simulation.tsv").write_text("\n".join(lignes) + "\n")
     (d / f"{prefixe(m)}_p{passe}.tsv").write_text("\n".join(lignes) + "\n")
-    if m.get("_variante"):
+    if m.get("_variante") or m.get("_resolution") is not None:
         (d / f"{prefixe(m)}.tsv").write_text("\n".join(lignes) + "\n")  # dernière passe de la variante
     print(f"measure : simulation contre l'atlas, {len(lignes) - 1} âges, {d / 'simulation.tsv'}")
     return 0
@@ -696,11 +735,16 @@ def main(argv=None):
     ap.add_argument("--participant", help="jeu à sujets : identifiant (sans sub-), défaut le premier de participants.tsv")
     ap.add_argument("--variante", help="variante de la loi courante, ex. h1.5 (épaisseur H de la couche qui croît x 1,5) : "
                     "run <label>h15[p<n>], simulation-h15.toml et _p<n>.tsv ; calage possible (cale-h15.ok)")
+    ap.add_argument("--resolution", type=float, help="sensibilité au maillage : arêtes surfx de l'âge de départ en mm "
+                    "(sorties sous <jeu>/res-<e>, run <label>r<e>) ; loi courante (ou de la variante)")
     ap.add_argument("--passe", type=int, default=1, help="passe de calage (executer, measure, caler ; run-<label>p<n>)")
     ap.add_argument("--nom", action="store_true", help="affiche le nom du jeu de chaque manifeste et s'arrête")
     args = ap.parse_args(argv)
     try:
         ms = [choisir_participant(lire(p), args.participant) for p in args.manifestes]
+        for m in ms:
+            if args.resolution is not None:
+                m["_resolution"] = args.resolution
         if args.variante:
             if not re.fullmatch(r"h[0-9]+(\.[0-9]+)?", args.variante):
                 raise ManifesteInvalide(f"--variante {args.variante} : attendu h<facteur>, ex. h1.5")
