@@ -88,6 +88,9 @@ use gyroxide_validate::npy;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+#[path = "common/image_term.rs"]
+mod image_term;
+
 struct Problem {
     sim: Simulation,
     /// Same mesh and parameters on the autodiff device (reverse-mode passes).
@@ -151,6 +154,8 @@ struct Problem {
     fixed: Vec<bool>,
     /// Geometric loss terms (face normals, Laplacian coordinates, face areas), if any.
     geo: Option<Geo>,
+    /// E147 : similarité d'image dans le volume (−IMN) et barrière sur les jacobiens (--image-source, --image-cible).
+    img: Option<image_term::ImageTerm>,
     /// Weight of the vertex-distance loss (--w-vertex).
     w_vertex: f64,
     /// Extra fitted fields per surface vertex after the growth a (--fit-fields c,k): correction of the
@@ -1211,6 +1216,13 @@ impl Problem {
                 (0..3).for_each(|d| a[d] += b[d]);
             }
         }
+        if let Some(img) = &self.img {
+            let (l, gi) = img.eval(x);
+            ls += l;
+            for (a, b) in g.iter_mut().zip(&gi) {
+                (0..3).for_each(|d| a[d] += b[d]);
+            }
+        }
         if self.fi_weight > 0.0 {
             let (fi, gfi) = self.fi_grad(x);
             let e = (fi - self.fi_target) / self.fi_target;
@@ -1967,6 +1979,7 @@ fn main() {
         newton_kick: flag("--newton-kick", 5.0) as usize,
         fixed: dirichlet_mask.clone(),
         geo: None,
+        img: None,
         w_vertex: flag("--w-vertex", 1.0),
         fit_c: opt("--fit-fields").is_some_and(|f| f.to_string_lossy().contains('c')),
         fit_k: opt("--fit-fields").is_some_and(|f| f.to_string_lossy().contains('k')),
@@ -2090,6 +2103,56 @@ fn main() {
             wgeo[0], wgeo[1], wgeo[2], wgeo[3], wgeo[4], flag("--varifold-sigma", 10.0), t0[0], t0[1], t0[2], t0[3], t0[4], geo.faces.len(), p.w_vertex
         );
         p.geo = Some(geo);
+    }
+    // E147 : terme d'image. --image-source (âge w, état de départ) et --image-cible (âge visé), NIfTI en mm ;
+    // --image-affine : matrice 4 x 3 (npy) telle que [x, 1] · M = position en mm (repère de calcul -> image) ;
+    // --w-image (poids de −IMN), --w-jac et --jac-tau (barrière sur les jacobiens des tétraèdres).
+    if let (Some(src), Some(tgt)) = (opt("--image-source"), opt("--image-cible")) {
+        let lire = |f: &Path| -> image_term::Image {
+            let (v, _) = surfoxide_io::nifti::read_scalar(f).unwrap_or_else(|e| panic!("{} : {e}", f.display()));
+            let a = *v.affine();
+            let m3 = [
+                [a[0][0], a[0][1], a[0][2]],
+                [a[1][0], a[1][1], a[1][2]],
+                [a[2][0], a[2][1], a[2][2]],
+            ];
+            let mi = inv3(m3).expect("affine de l'image non inversible");
+            let t = [a[0][3], a[1][3], a[2][3]];
+            let mm_vox = std::array::from_fn(|r| {
+                let off = -(0..3).map(|c| mi[r][c] * t[c]).sum::<f64>();
+                [mi[r][0], mi[r][1], mi[r][2], off]
+            });
+            image_term::Image {
+                dims: v.dims(),
+                data: v.data().to_vec(),
+                mm_vox,
+            }
+        };
+        let m = read(&opt("--image-affine").expect("--image-affine requis avec --image-source"));
+        assert_eq!(m.len(), 12, "--image-affine : matrice 4 x 3");
+        let a = std::array::from_fn(|r| std::array::from_fn(|c| m[c * 3 + r]));
+        let b = [m[9], m[10], m[11]];
+        let tets: Vec<[usize; 4]> = p.tets.iter().map(|t| t.map(|i| i as usize)).collect();
+        let term = image_term::ImageTerm::new(
+            &lire(&src),
+            lire(&tgt),
+            a,
+            b,
+            &xs,
+            &tets,
+            flag("--w-image", 1.0),
+            flag("--w-jac", 0.0),
+            flag("--jac-tau", 0.2),
+        );
+        println!(
+            "image term: {} points, w {} (-NMI), jacobian barrier w {} tau {}, start {:.5e}",
+            term.points.len(),
+            term.w_img,
+            term.w_jac,
+            term.tau,
+            term.eval(&xs).0
+        );
+        p.img = Some(term);
     }
     if p.fi_weight > 0.0 {
         p.fi_target = p.fi_grad(&target).0;
