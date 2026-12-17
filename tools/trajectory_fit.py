@@ -267,6 +267,44 @@ class Weeks:
         return res
 
 
+# --- validation temporelle -----------------------------------------------------------------------------------------
+def mm_absolu(log, tag):
+    """Écart rigide rms (mm, k = 0 ; comme la persistance de reference/scorecard) d'une ligne « <tag> mm k=  0 » d'un journal d'adjoint_week (dernière occurrence)."""
+    v = None
+    for ligne in open(log):
+        if ligne.startswith(tag) and "mm k=  0" in ligne:
+            v = float(re.search(r"rigid rms ([0-9.]+)", ligne).group(1))
+    return v
+
+
+def evaluer(args, weeks, ts, z_mes, ev, out, racine):
+    """Validation temporelle (--evaluer params.npz --weeks 31-36) : la trajectoire ajustée (sur SG 22–30) prolongée aux
+    semaines demandées, à l'équilibre depuis l'état de départ de la chaîne, contre (1) la chaîne ajustée semaine par semaine
+    (son départ et sa fin), (2) la croissance mesurée de l'atlas (même courbe ajustée sur les semaines demandées), (3) la
+    persistance de l'atlas (semaine n − 1 contre n, reference/scorecard). Écrit validation.tsv."""
+    import json as js
+    rangs = {}
+    for nom, z in (("trajectoire", np.load(args.evaluer)["z"]), ("mesure", z_mes)):
+        A, t0, r = from_z(z)
+        base = ev.calls
+        ev([curve(args.curve, A, t0, r, t)[0] for t in ts])
+        rangs[nom] = base
+    lignes = ["SG\tdepart_chaine\tchaine\ttrajectoire\tcroissance_mesuree\tpersistance_atlas\ttrajectoire/chaine"]
+    for n in weeks:
+        logc = racine / f"out/paper_r0857/fit{n}_lbm.log"
+        dep, fin = mm_absolu(logc, "start"), mm_absolu(logc, "final")
+        tr = mm_absolu(out / "eval" / f"c{rangs['trajectoire']:04d}" / f"w{n}" / "run.log", "start")
+        me = mm_absolu(out / "eval" / f"c{rangs['mesure']:04d}" / f"w{n}" / "run.log", "start")
+        pf = racine / f"reference/scorecard/persistence_sg{n}.json"
+        if not pf.is_file():
+            pf = ROOT / f"reference/scorecard/persistence_sg{n}.json"
+        pe = js.load(open(pf))["metrics"]["dev_rigid_mm"]["vertex"]["rms"] if pf.is_file() else float("nan")
+        lignes.append(f"{n}\t{dep:.3f}\t{fin:.3f}\t{tr:.3f}\t{me:.3f}\t{pe:.3f}\t{tr / fin:.3f}")
+    (out / "validation.tsv").write_text("\n".join(lignes) + "\n")
+    print("\n".join(lignes), flush=True)
+    return 0
+
+
 # --- programme ------------------------------------------------------------------------------------------------------
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -280,6 +318,8 @@ def main():
     ap.add_argument("--alpha", type=float, default=0.0)
     ap.add_argument("--check", default=None, help="pas h de la vérification du gradient, ex. 0.05,0.25")
     ap.add_argument("--init", default=None, help="params.npz d'un étage précédent (z), sinon départ mesuré")
+    ap.add_argument("--evaluer", default=None, help="params.npz : validation temporelle, la trajectoire évaluée aux semaines "
+                    "--weeks (ex. 31-36) contre la chaîne, la croissance mesurée et la persistance ; validation.tsv")
     ap.add_argument("--depart", default=None, help="depart.npz d'un passage précédent : reprend ses poids w_n (mêmes semaines)")
     ap.add_argument("--bin", default=str(ROOT / "target/release/examples/adjoint_week"))
     ap.add_argument("--law", default="data/full/law", help="cartes de la loi de champs de la chaîne (relatif à la racine)")
@@ -303,6 +343,9 @@ def main():
     ev = Weeks(weeks, out, args.bin, args.parallel, law=args.law, root=racine)
     log = open(out / "log.tsv", "a")
     print("eval\tJ\tR\t" + "\t".join(f"L{n}" for n in weeks) + "\tsecondes", file=log, flush=True)
+
+    if args.evaluer:
+        return evaluer(args, weeks, ts, z_mes, ev, out, racine)
 
     t = time.time()
     # w_n = 1 / L_n au départ mesuré (décision du 18 novembre), le même pour tous les étages ; --depart reprend ceux
