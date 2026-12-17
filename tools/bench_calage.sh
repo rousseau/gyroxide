@@ -13,7 +13,7 @@ N=${2:-3}
 V=${3:-}
 VA=()
 OK=cale.ok
-if [ -n "$V" ]; then VA=(--variante "$V"); OK="cale-${V/./}.ok"; fi
+if [ -n "$V" ]; then VA=(--variante "$V"); N_V=${V//./}; OK="cale-${N_V//-/a}.ok"; fi
 W=${OXIDE_BENCH:-$HOME/scratch/oxide-bench-jeux}
 J=$(python3 tools/bench.py "$M" --nom) || exit 2
 cargo build --release -p gyroxide-cli || exit 2
