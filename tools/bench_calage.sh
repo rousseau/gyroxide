@@ -2,6 +2,7 @@
 # Calage de la loi de croissance d'un jeu du benchmark (décision de François du 16 décembre) : passes enchaînées
 # « simulation complète -> mesure contre l'atlas -> loi recalée », jusqu'à un écart d'aire < 5 % à chaque âge ou N passes.
 # La passe n + 1 part de la loi recalée par la passe n (simulation.toml) ; une passe déjà faite n'est pas refaite.
+# 3e argument facultatif : une variante (ex. h1.5, épaisseur H x 1,5), calée sur sa propre loi (simulation-h15.toml, cale-h15.ok).
 # À lancer par bin/lance (worktree du calcul, cible cargo partagée) :
 #   bin/lance <machine> oxide/gyroxide -b <branche> --nom calage-<jeu> -- 'bash tools/bench_calage.sh benchmarks/<jeu>.toml 3'
 # Données : $OXIDE_BENCH/<jeu> (défaut ~/scratch/oxide-bench-jeux), rapatriées de garage:dev-oxide/bench/<jeu> si absentes ;
@@ -9,6 +10,10 @@
 set -u
 M=$1
 N=${2:-3}
+V=${3:-}
+VA=()
+OK=cale.ok
+if [ -n "$V" ]; then VA=(--variante "$V"); OK="cale-${V/./}.ok"; fi
 W=${OXIDE_BENCH:-$HOME/scratch/oxide-bench-jeux}
 J=$(python3 tools/bench.py "$M" --nom) || exit 2
 cargo build --release -p gyroxide-cli || exit 2
@@ -19,11 +24,11 @@ if [ ! -d "$W/$J/bids" ]; then
     rclone copy "garage:dev-oxide/bench/$J" "$W/$J" --exclude 'calculs/**' || exit 3
 fi
 for p in $(seq 1 "$N"); do
-    echo "== $(date -u +%FT%TZ) $J passe $p"
-    python3 tools/bench.py "$M" --passe "$p" --etapes executer || exit 4
-    python3 tools/bench.py "$M" --passe "$p" --etapes measure,caler,report --envoi || exit 5
-    if [ -f "$W/$J/cale.ok" ]; then
-        echo "== $(date -u +%FT%TZ) $J calé : $(cat "$W/$J/cale.ok")"
+    echo "== $(date -u +%FT%TZ) $J ${V:-loi du jeu} passe $p"
+    python3 tools/bench.py "$M" "${VA[@]}" --passe "$p" --etapes executer || exit 4
+    python3 tools/bench.py "$M" "${VA[@]}" --passe "$p" --etapes measure,caler,report --envoi || exit 5
+    if [ -f "$W/$J/$OK" ]; then
+        echo "== $(date -u +%FT%TZ) $J ${V:-} calé : $(cat "$W/$J/$OK")"
         exit 0
     fi
 done

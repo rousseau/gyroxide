@@ -195,7 +195,7 @@ class Calage(unittest.TestCase):
             _, a, h = bench.lire_loi(p)
             self.assertEqual(a, [0.0, 0.3, 0.6, 0.9, 1.2, 1.5])
             np.testing.assert_allclose(h, [0.126, 0.1134, 0.1008, 0.0882, 0.0756, 0.063])
-            self.assertEqual(bench.label_passe(m, 3), "completh15")
+            self.assertEqual((bench.label_passe(m, 1), bench.label_passe(m, 3)), ("completh15", "completh15p3"))
 
     def test_label_passe(self):
         m = bench.lire(ROOT / "benchmarks/crl.toml")

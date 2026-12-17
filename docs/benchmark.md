@@ -249,6 +249,33 @@ Furet calé en 3 passes (aire à moins de 3 % de l'atlas à chaque âge) : l'ind
 `tools/bench_variante.sh`) multiplie l'épaisseur H(t) de la couche qui croît de la loi calée par f (couche plus épaisse, longueur
 d'onde des plis plus grande, moins de plis) ; run `<label>h<f>`, mesure dans `simulation-h<f>.tsv`.
 
+### Résultats (nuit du 16 au 17 décembre)
+
+Rapports simulation / atlas à l'âge intermédiaire et au dernier âge ; « calé » : loi calée sur l'aire (3 passes, écart < 3 %) ;
+« H ×f » : la même loi, épaisseur de la couche qui croît multipliée par f (non recalée : l'aire dépasse de 3 à 17 %).
+
+| jeu | loi | aire (mi / fin) | indice de gyrification (mi / fin) | écart max de l'indice |
+|---|---|---|---|---|
+| CRL (SG 29 / 37) | calé | 0,99 / 0,98 | 1,20 / 1,09 | 20 % |
+| | H ×1,5 | 1,04 / 1,08 | 1,08 / 0,82 | 18 % |
+| | H ×2 | 1,07 / 1,12 | 1,01 / 0,73 | 27 % |
+| macaque ONPRC (G122 / G155) | calé | 0,99 / 0,99 | 1,02 / 0,99 | 9 % |
+| | H ×1,25 | 1,03 / 1,04 | 0,96 / 0,88 | 14 % |
+| | H ×1,5 | 1,07 / 1,09 | 0,92 / 0,81 | 20 % |
+| rhesus-fetal (G110 / G135) | calé | 0,99 / 0,98 | 1,10 / 1,16 | 16 % |
+| | H ×1,25 | 1,03 / 1,03 | 1,05 / 1,02 | **5 %** |
+| | H ×1,5 | 1,06 / 1,08 | 1,01 / 0,95 | 5 % |
+| furet (P26 / P38) | calé | 0,97 / 0,97 | 1,17 / 1,27 | 27 % |
+| | H ×1,25 | 1,01 / 1,03 | 1,05 / 1,14 | 14 % |
+| | H ×1,5 | 1,02 / 1,05 | 0,96 / 1,01 | **4 %** |
+| | H ×2 | 1,04 / 1,08 | 0,86 / 0,84 | 16 % |
+| Babofet (JG 120 / 155) | calé | 0,99 / 0,98 | 1,02 / 0,98 | **3 %** |
+| | H ×1,25 | 1,03 / 1,05 | 0,99 / 0,92 | 9 % |
+
+Meilleure épaisseur : ×1 pour le macaque ONPRC et Babofet (ils suivent déjà l'atlas une fois l'aire calée), ×1,25 pour rhesus-fetal,
+×1,5 pour le furet ; pour le CRL, entre ×1 et ×1,5 (×1,25 à essayer). Une couche plus épaisse augmente aussi l'aire finale :
+l'épaisseur retenue doit être recalée (`tools/bench_calage.sh <manifeste> 3 h<f>`, calage de la loi de la variante).
+
 ## Reste à faire
 
 - Mesures Toro (courbure moyenne H, gaussienne K, seconde direction principale ; E126/E127, autre fil) : à brancher dans

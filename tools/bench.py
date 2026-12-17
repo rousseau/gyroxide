@@ -420,7 +420,7 @@ def label_passe(m, passe):
     <label><nom de la variante>."""
     lab = m["simulation"]["label"]
     if m.get("_variante"):
-        return lab + m["_variante"]["nom"]
+        lab = lab + m["_variante"]["nom"]
     return lab if passe <= 1 else f"{lab}p{passe}"
 
 
@@ -428,12 +428,14 @@ def config_variante(m, travail):
     """Variante de la loi calée (`--variante`, ex. épaisseur de la couche qui croît multipliée par f : facteur_h) :
     simulation-<nom>.toml, copie de simulation.toml (loi courante, calée) avec H(t) multipliée par facteur_h."""
     d, v = dossier_jeu(m, travail), m["_variante"]
+    p = d / f"simulation-{v['nom']}.toml"
+    if p.is_file():
+        return p  # loi de la variante déjà écrite (éventuellement recalée par caler)
     texte = (d / "simulation.toml").read_text()
     ts, ex, hs = lire_loi(d / "simulation.toml")
     i = texte.index("\nh = ") + 1
     j = texte.index("\n", i)
     h2 = [round(x * v["facteur_h"], 6) for x in hs]
-    p = d / f"simulation-{v['nom']}.toml"
     p.write_text(texte[:i] + f"h = {h2}  # variante {v['nom']} : H x {v['facteur_h']}" + texte[j:])
     return p
 
@@ -470,28 +472,33 @@ def lire_loi(path):
     return sch["t"], sch["a"], sch["h"]
 
 
+def prefixe(m):
+    """Préfixe des fichiers de la loi : simulation (loi du jeu) ou simulation-<variante>."""
+    return f"simulation-{m['_variante']['nom']}" if m.get("_variante") else "simulation"
+
+
 def caler(m, travail, passe, tolerance=0.05):
     """Calage de la loi après la passe `passe` (décision de François du 16 décembre, « caler a(t) sur l'aire obtenue ») :
     à chaque nœud k (un âge de l'atlas), l'étirement 1 + a_k est multiplié par sqrt(A_atlas / A_sim), l'aire suivant le
     carré de l'étirement ; la loi de la passe est gardée (simulation_p<n>.toml). Écrit cale.ok et ne change rien si l'écart
     d'aire est sous `tolerance` à chaque âge. Rend l'écart maximal."""
-    d = dossier_jeu(m, travail)
-    tsv = d / f"simulation_p{passe}.tsv"
+    d, pre = dossier_jeu(m, travail), prefixe(m)
+    tsv = d / f"{pre}_p{passe}.tsv"
     lignes = list(csv.DictReader(open(tsv), delimiter="\t"))
     ecart = max(abs(float(r["rapport_aire"]) - 1.0) for r in lignes)
-    ok = d / "cale.ok"
+    ok = d / ("cale.ok" if pre == "simulation" else f"cale-{m['_variante']['nom']}.ok")
     if ecart < tolerance:
         ok.write_text(f"passe {passe} : écart d'aire maximal {ecart:.3f} < {tolerance}\n")
         print(f"caler : passe {passe}, écart d'aire maximal {ecart:.3f} : calé")
         return ecart
     ok.unlink(missing_ok=True)
-    conf = d / "simulation.toml"
-    if (d / f"simulation_p{passe}.toml").is_file():
+    conf = d / f"{pre}.toml"
+    if (d / f"{pre}_p{passe}.toml").is_file():
         # déjà recalée après cette passe (calcul relancé) : ne pas recaler deux fois
-        print(f"caler : passe {passe}, loi déjà recalée (simulation_p{passe}.toml), inchangée")
+        print(f"caler : passe {passe}, loi déjà recalée ({pre}_p{passe}.toml), inchangée")
         return ecart
     ts, ex, hs = lire_loi(conf)
-    shutil.copy(conf, d / f"simulation_p{passe}.toml")
+    shutil.copy(conf, d / f"{pre}_p{passe}.toml")
     rapport = {round(float(r["t_atlas"]), 4): float(r["rapport_aire"]) for r in lignes}
     nouveau = []
     for t, a in zip(ts, ex):
@@ -581,8 +588,9 @@ def mesure_simulation(m, travail, passe=1):
         lignes.append(f"{a}\t{t:.4f}\t{ts:.4f}\t{at['aire_mm2']:.1f}\t{sm['aire_mm2']:.1f}\t{sm['aire_mm2'] / at['aire_mm2']:.3f}\t"
                       f"{at['gi']:.3f}\t{sm['gi']:.3f}\t{sm['gi'] / at['gi']:.3f}")
     (d / "simulation.tsv").write_text("\n".join(lignes) + "\n")
-    nom = f"simulation-{m['_variante']['nom']}.tsv" if m.get("_variante") else f"simulation_p{passe}.tsv"
-    (d / nom).write_text("\n".join(lignes) + "\n")
+    (d / f"{prefixe(m)}_p{passe}.tsv").write_text("\n".join(lignes) + "\n")
+    if m.get("_variante"):
+        (d / f"{prefixe(m)}.tsv").write_text("\n".join(lignes) + "\n")  # dernière passe de la variante
     print(f"measure : simulation contre l'atlas, {len(lignes) - 1} âges, {d / 'simulation.tsv'}")
     return 0
 
@@ -687,7 +695,7 @@ def main(argv=None):
     ap.add_argument("--verifier", action="store_true", help="vérifie les manifestes et s'arrête")
     ap.add_argument("--participant", help="jeu à sujets : identifiant (sans sub-), défaut le premier de participants.tsv")
     ap.add_argument("--variante", help="variante de la loi courante, ex. h1.5 (épaisseur H de la couche qui croît x 1,5) : "
-                    "run <label>h15, simulation-h15.toml et .tsv ; pas de calage")
+                    "run <label>h15[p<n>], simulation-h15.toml et _p<n>.tsv ; calage possible (cale-h15.ok)")
     ap.add_argument("--passe", type=int, default=1, help="passe de calage (executer, measure, caler ; run-<label>p<n>)")
     ap.add_argument("--nom", action="store_true", help="affiche le nom du jeu de chaque manifeste et s'arrête")
     args = ap.parse_args(argv)
@@ -735,7 +743,7 @@ def main(argv=None):
                 rc |= executer(m, args.travail, args.passe)
             elif e == "measure":
                 rc |= measure(m, args.travail, args.passe)
-            elif e == "caler" and not m.get("_variante"):
+            elif e == "caler":
                 caler(m, args.travail, args.passe)
             elif e == "report":
                 rc |= report(m, args.travail, args.envoi)
