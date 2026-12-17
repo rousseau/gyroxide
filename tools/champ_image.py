@@ -12,7 +12,9 @@
 - **Identité** : la source telle quelle (persistance de l'image).
 - **Recalage de référence** (--demons) : démons difféomorphes de SimpleITK (source -> cible, T2), jacobien du champ contrôlé.
 Mesures dans le masque de l'hémisphère du maillage déformé (ou du masque cible) : NCC globale, NCC locale moyenne (fenêtre 5³),
-information mutuelle (64 classes), Dice par tissu (BOUNTI-19 : cortex 3/4, substance blanche 5/6, LCS 1/2).
+information mutuelle (64 classes) et information mutuelle normalisée (histogramme à répartition bilinéaire, comme medoxide),
+Dice par tissu (BOUNTI-19 : cortex 3/4, substance blanche 5/6, LCS 1/2) ; pour comparer à Scalvini et al. (ConvNetODE) :
+pourcentage de jacobiens négatifs (tétraèdres de la simulation, voxels des démons) et amplitude moyenne du déplacement.
 """
 import argparse
 import json
@@ -84,6 +86,25 @@ def ncc_locale(a, b, masque, r=2):
     return float(n[masque].mean())
 
 
+def im_normalisee(a, b, classes=64):
+    """Information mutuelle normalisée (H(A) + H(B)) / H(A, B), histogramme conjoint à répartition bilinéaire (Parzen d'ordre
+    1, comme medoxide-bounti/recalage.rs) : continue en les intensités, base du terme dérivable du niveau 2."""
+    def classer(x):
+        lo, hi = np.percentile(x, 0.5), np.percentile(x, 99.5)
+        u = np.clip((x - lo) / (hi - lo + 1e-12), 0, 1) * (classes - 1)
+        i = np.minimum(np.floor(u).astype(int), classes - 2)
+        return i, u - i
+    ia, fa = classer(a)
+    ib, fb = classer(b)
+    h = np.zeros((classes, classes))
+    for da, wa in ((0, 1 - fa), (1, fa)):
+        for db, wb in ((0, 1 - fb), (1, fb)):
+            np.add.at(h, (ia + da, ib + db), wa * wb)
+    p = h / h.sum()
+    ent = lambda q: -(q[q > 0] * np.log(q[q > 0])).sum()  # noqa: E731
+    return float((ent(p.sum(1)) + ent(p.sum(0))) / ent(p))
+
+
 def info_mutuelle(a, b, classes=64):
     h, _, _ = np.histogram2d(a, b, bins=classes)
     p = h / h.sum()
@@ -103,7 +124,8 @@ def dice(a, b, codes):
 
 def mesures(src, cible, lab_src, lab_cible, masque):
     out = {"ncc": ncc(src[masque], cible[masque]), "ncc_locale": ncc_locale(src, cible, masque),
-           "information_mutuelle": info_mutuelle(src[masque], cible[masque])}
+           "information_mutuelle": info_mutuelle(src[masque], cible[masque]),
+           "im_normalisee": im_normalisee(src[masque], cible[masque])}
     if lab_src is not None:
         out["dice"] = {t: dice(lab_src[masque], lab_cible[masque], c) for t, c in TISSUS.items()}
     return out
@@ -156,6 +178,13 @@ def main(argv=None):
             warp_l[dedans] = ndimage.map_coordinates(ls, v.T, order=0)
         masque = dedans.reshape(cible.shape)
         res["masque_voxels"] = int(masque.sum())
+        # mesures de l'article de Florian (Scalvini et al.) : jacobiens négatifs, amplitude moyenne du déplacement
+        e0 = X0[tets[:, 1:]] - X0[tets[:, :1]]
+        et = xt[tets[:, 1:]] - xt[tets[:, :1]]
+        jac = np.linalg.det(et) / np.linalg.det(e0)
+        res["simulation_champ"] = {"jacobiens_negatifs_pct": float(100 * (jac <= 0).mean()),
+                                   "jacobien_median": float(np.median(jac)),
+                                   "deplacement_moyen_mm": float(np.linalg.norm(xt - X0, axis=1).mean())}
         res["simulation"] = mesures(warp.reshape(cible.shape), cible, warp_l.reshape(cible.shape) if ls is not None else None,
                                     lc, masque)
         res["identite"] = mesures(ident, cible, ident_l, lc, masque)
@@ -178,8 +207,11 @@ def main(argv=None):
             ml = sitk.GetImageFromArray(ident_l.transpose(2, 1, 0).astype(np.int16))
             wl = sitk.GetArrayFromImage(sitk.Resample(ml, fi, tr, sitk.sitkNearestNeighbor)).transpose(2, 1, 0)
         res["demons"] = mesures(w, cible, wl, lc, masque)
+        dep = np.linalg.norm(sitk.GetArrayFromImage(champ), axis=-1).transpose(2, 1, 0) * np.abs(np.diag(C.affine)[:3]).mean()
         res["demons"]["jacobien"] = {"min": float(jac[masque].min()), "p1": float(np.percentile(jac[masque], 1)),
-                                     "mediane": float(np.median(jac[masque])), "negatifs": int((jac[masque] <= 0).sum())}
+                                     "mediane": float(np.median(jac[masque])), "negatifs": int((jac[masque] <= 0).sum()),
+                                     "negatifs_pct": float(100 * (jac[masque] <= 0).mean()),
+                                     "deplacement_moyen_mm": float(dep[masque].mean())}
     print(json.dumps(res, indent=1, ensure_ascii=False))
     if a.json:
         Path(a.json).write_text(json.dumps(res, indent=1, ensure_ascii=False))
