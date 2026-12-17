@@ -430,6 +430,8 @@ def label_passe(m, passe):
         lab = lab + m["_variante"]["nom"]
     if m.get("_resolution") is not None:
         lab = lab + "r" + str(m["_resolution"]).replace(".", "")
+    if m.get("_trace"):
+        lab = lab + "tr"
     return lab if passe <= 1 else f"{lab}p{passe}"
 
 
@@ -502,6 +504,8 @@ def executer(m, travail, passe):
         if maillage_resolution(m, travail):
             return 1
         cmd += f" --output-dir {racine_resolution(m, travail)}"
+    if m.get("_trace"):
+        cmd += f" --trace-every {m['_trace']}"  # positions de tous les nœuds (E147 : champ comparé à l'image)
     args = shlex.split(cmd.replace("cargo run --release -p gyroxide-cli --", shlex.quote(gyroxide_exe())))
     args = [label_passe(m, passe) if (i > 0 and args[i - 1] == "--label") else x for i, x in enumerate(args)]
     if (st.parent).is_dir():
@@ -747,6 +751,8 @@ def main(argv=None):
     ap.add_argument("--variante", help="variante de la loi courante, ex. h1.5 (épaisseur H de la couche qui croît x 1,5), "
                     "ou h1.5-1.0 (facteur variable, linéaire en t de 1,5 à 1,0, nom h15a10) : "
                     "run <label>h15[p<n>], simulation-h15.toml et _p<n>.tsv ; calage possible (cale-h15.ok)")
+    ap.add_argument("--trace-every", type=int, help="écrit les positions de tous les nœuds tous les n pas (run <label>tr) : "
+                    "champ de déformation comparé à l'image (tools/champ_image.py, E147)")
     ap.add_argument("--resolution", type=float, help="sensibilité au maillage : arêtes surfx de l'âge de départ en mm "
                     "(sorties sous <jeu>/res-<e>, run <label>r<e>) ; loi courante (ou de la variante)")
     ap.add_argument("--passe", type=int, default=1, help="passe de calage (executer, measure, caler ; run-<label>p<n>)")
@@ -757,6 +763,8 @@ def main(argv=None):
         for m in ms:
             if args.resolution is not None:
                 m["_resolution"] = args.resolution
+            if args.trace_every:
+                m["_trace"] = args.trace_every
         if args.variante:
             v = re.fullmatch(r"h([0-9]+(?:\.[0-9]+)?)(?:-([0-9]+(?:\.[0-9]+)?))?", args.variante)
             if not v:
