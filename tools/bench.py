@@ -370,7 +370,14 @@ def intrinseques(path):
     v, f = g.darrays[0].data.astype(float), g.darrays[1].data.astype(int)
     h = ConvexHull(v)
     a = aire(v, f)
-    return {"aire_mm2": a, "gi": a / h.area, "enveloppe_mm3": float(h.volume)}
+    # profondeur de chaque sommet sous l'enveloppe convexe (distance au plan de facette le plus proche, par blocs)
+    eq = h.equations
+    prof = np.empty(len(v))
+    for i in range(0, len(v), 20000):
+        prof[i:i + 20000] = np.min(-(v[i:i + 20000] @ eq[:, :3].T + eq[:, 3]), axis=1)
+    prof = np.clip(prof, 0.0, None)
+    return {"aire_mm2": a, "gi": a / h.area, "enveloppe_mm3": float(h.volume),
+            "profondeur_p50_mm": float(np.percentile(prof, 50)), "profondeur_p95_mm": float(np.percentile(prof, 95))}
 
 
 def pial_atlas(m, travail, age):
@@ -437,8 +444,9 @@ def config_variante(m, travail):
     ts, ex, hs = lire_loi(d / "simulation.toml")
     i = texte.index("\nh = ") + 1
     j = texte.index("\n", i)
-    h2 = [round(x * v["facteur_h"], 6) for x in hs]
-    p.write_text(texte[:i] + f"h = {h2}  # variante {v['nom']} : H x {v['facteur_h']}" + texte[j:])
+    f0, f1 = v["facteur_h"], v.get("facteur_h_fin", v["facteur_h"])
+    h2 = [round(x * (f0 + (f1 - f0) * t), 6) for x, t in zip(hs, ts)]
+    p.write_text(texte[:i] + f"h = {h2}  # variante {v['nom']} : H x ({f0} -> {f1}) en t" + texte[j:])
     return p
 
 
@@ -617,7 +625,8 @@ def mesure_simulation(m, travail, passe=1):
         print(f"measure : simulation absente ({seq})")
         return 0
     sorties = [(float(r["time"]), r["file"]) for r in csv.DictReader(open(seq), delimiter="\t")]
-    lignes = ["age\tt_atlas\tt_simulation\taire_atlas_mm2\taire_sim_mm2\trapport_aire\tgi_atlas\tgi_sim\trapport_gi"]
+    lignes = ["age\tt_atlas\tt_simulation\taire_atlas_mm2\taire_sim_mm2\trapport_aire\tgi_atlas\tgi_sim\trapport_gi"
+              "\tprof95_atlas_mm\tprof95_sim_mm\trapport_prof95"]
     for a in m["temps"]["ages"]:
         t = temps_normalise(m, a)
         ts, f = min(sorties, key=lambda x: abs(x[0] - t))
@@ -625,7 +634,9 @@ def mesure_simulation(m, travail, passe=1):
             continue
         at, sm = intrinseques(pial_atlas(m, travail, a)), intrinseques(run / f)
         lignes.append(f"{a}\t{t:.4f}\t{ts:.4f}\t{at['aire_mm2']:.1f}\t{sm['aire_mm2']:.1f}\t{sm['aire_mm2'] / at['aire_mm2']:.3f}\t"
-                      f"{at['gi']:.3f}\t{sm['gi']:.3f}\t{sm['gi'] / at['gi']:.3f}")
+                      f"{at['gi']:.3f}\t{sm['gi']:.3f}\t{sm['gi'] / at['gi']:.3f}\t"
+                      f"{at['profondeur_p95_mm']:.3f}\t{sm['profondeur_p95_mm']:.3f}\t"
+                      f"{sm['profondeur_p95_mm'] / at['profondeur_p95_mm']:.3f}")
     (d / "simulation.tsv").write_text("\n".join(lignes) + "\n")
     (d / f"{prefixe(m)}_p{passe}.tsv").write_text("\n".join(lignes) + "\n")
     if m.get("_variante") or m.get("_resolution") is not None:
@@ -733,7 +744,8 @@ def main(argv=None):
     ap.add_argument("--envoi", action="store_true", help="report : copie les sorties sur garage:dev-oxide/bench/<jeu>")
     ap.add_argument("--verifier", action="store_true", help="vérifie les manifestes et s'arrête")
     ap.add_argument("--participant", help="jeu à sujets : identifiant (sans sub-), défaut le premier de participants.tsv")
-    ap.add_argument("--variante", help="variante de la loi courante, ex. h1.5 (épaisseur H de la couche qui croît x 1,5) : "
+    ap.add_argument("--variante", help="variante de la loi courante, ex. h1.5 (épaisseur H de la couche qui croît x 1,5), "
+                    "ou h1.5-1.0 (facteur variable, linéaire en t de 1,5 à 1,0, nom h15a10) : "
                     "run <label>h15[p<n>], simulation-h15.toml et _p<n>.tsv ; calage possible (cale-h15.ok)")
     ap.add_argument("--resolution", type=float, help="sensibilité au maillage : arêtes surfx de l'âge de départ en mm "
                     "(sorties sous <jeu>/res-<e>, run <label>r<e>) ; loi courante (ou de la variante)")
@@ -746,10 +758,13 @@ def main(argv=None):
             if args.resolution is not None:
                 m["_resolution"] = args.resolution
         if args.variante:
-            if not re.fullmatch(r"h[0-9]+(\.[0-9]+)?", args.variante):
-                raise ManifesteInvalide(f"--variante {args.variante} : attendu h<facteur>, ex. h1.5")
+            v = re.fullmatch(r"h([0-9]+(?:\.[0-9]+)?)(?:-([0-9]+(?:\.[0-9]+)?))?", args.variante)
+            if not v:
+                raise ManifesteInvalide(f"--variante {args.variante} : attendu h<f> ou h<f0>-<f1>, ex. h1.5 ou h1.5-1.0")
             for m in ms:
-                m["_variante"] = {"nom": args.variante.replace(".", ""), "facteur_h": float(args.variante[1:])}
+                m["_variante"] = {"nom": args.variante.replace(".", "").replace("-", "a"), "facteur_h": float(v[1])}
+                if v[2]:
+                    m["_variante"]["facteur_h_fin"] = float(v[2])
     except ManifesteInvalide as e:
         print(f"manifeste invalide : {e}", file=sys.stderr)
         return 2

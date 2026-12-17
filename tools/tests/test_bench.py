@@ -131,6 +131,7 @@ class LoiAire(unittest.TestCase):
             r = bench.intrinseques(f"{d}/s.surf.gii")
         self.assertAlmostEqual(r["gi"], 1.0, places=6)
         self.assertAlmostEqual(r["aire_mm2"] / (4 * np.pi * 100), 1.0, delta=0.02)
+        self.assertLess(r["profondeur_p95_mm"], 0.1)  # sphère : tous les sommets sur l'enveloppe
 
 
 class Mirtk(unittest.TestCase):
@@ -211,6 +212,14 @@ class Calage(unittest.TestCase):
         self.assertEqual(args[0], "/bin/g")
         self.assertEqual(args[args.index("--label") + 1], "completr025")
         self.assertTrue(args[args.index("--output-dir") + 1].endswith("crl/res-0.25"))
+
+    def test_variante_h_variable(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            m, j = self._jeu(d, [1.0] * 6)
+            m["_variante"] = {"nom": "h15a10", "facteur_h": 1.5, "facteur_h_fin": 1.0}
+            _, _, h = bench.lire_loi(bench.config_variante(m, d))
+            np.testing.assert_allclose(h, [0.126, 0.0756 * 1.4, 0.0672 * 1.3, 0.0588 * 1.2, 0.0504 * 1.1, 0.042], rtol=1e-5)
 
     def test_label_passe(self):
         m = bench.lire(ROOT / "benchmarks/crl.toml")
