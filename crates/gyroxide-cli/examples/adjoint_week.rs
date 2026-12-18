@@ -6,7 +6,7 @@
 //!         [--theta0-table] [--write-table a.npy] [--save-checkpoint dir] [--save-surface f.vtk]
 //!         [--multiscale "k1:n1,k2:n2,..."] [--min-growth a] [--carry]
 //!         [--alpha a --measured a_table.npy] [--fi-weight g]
-//!         [--absolute | --rigid] [--mm-per-unit u] [--tol-mm t] [--pull-target t.npy --pull-k k] [--shift s] [--diag] [--fd-k]
+//!         [--absolute | --rigid] [--mm-per-unit u] [--tol-mm t] [--pull-target t.npy --pull-k k] [--shift s] [--visc v] [--diag] [--fd-k]
 //!         [--check-steps n]   (--check: number of finite-difference steps, 1 to 3, default 3)
 //!         [--cg-tol r]   (relative residual of the CG solves, default 1e-4)
 //!         [--newton-rel r]   (relative |F| tolerance of the equilibrium Newton, default 1e-3)
@@ -194,6 +194,13 @@ struct Problem {
     newton_rel: f64,
     /// Relative residual of the CG solves (--cg-tol, default 1e-4).
     cg_tol: f64,
+    /// Viscosity (--visc v, relative to the Rayleigh quotient of K): the fitted state solves
+    /// G(x) = F(x) - c (x - x_a) = 0 with c = v |Rayleigh| and x_a the state at the end of the
+    /// dynamics (anchor): a Kelvin-Voigt step that does not fully relax towards the elastic
+    /// equilibrium. -dG/dx = K + c I is positive definite near a buckling point, so the Newton
+    /// solves and the adjoint (same shift, consistent) stay well posed.
+    visc: f64,
+    anchor: Vec<[f64; 3]>,
 }
 
 fn colour_nodes(n: usize, tets: &[[u32; 4]]) -> Vec<Vec<usize>> {
@@ -695,6 +702,21 @@ impl Problem {
         }
     }
 
+    /// Residual G(x) = F(x) - c (x - x_a) (F alone without viscosity).
+    fn force(&self, x: &[[f64; 3]]) -> Vec<[f64; 3]> {
+        let mut f = self.sim.total_force(x);
+        if self.visc > 0.0 {
+            for (i, (r, (a, b))) in f.iter_mut().zip(x.iter().zip(&self.anchor)).enumerate() {
+                if !self.fixed.get(i).copied().unwrap_or(false) {
+                    for d in 0..3 {
+                        r[d] -= self.visc * (a[d] - b[d]);
+                    }
+                }
+            }
+        }
+        f
+    }
+
     fn equilibrium(&mut self, theta: &[f64], x0: &[[f64; 3]], steps: usize) -> Vec<[f64; 3]> {
         self.apply_fields(theta);
         let s = self.growth(theta);
@@ -711,7 +733,7 @@ impl Problem {
                 .sum::<f64>()
                 .sqrt()
         };
-        let mut f = self.sim.total_force(&x);
+        let mut f = self.force(&x);
         let r0 = norm(&f);
         let mut rn = r0;
         self.last_newton = 0;
@@ -745,7 +767,7 @@ impl Problem {
                     .collect();
                 self.sim.set_state(&xt, &self.v0, &s);
                 self.sim.refresh_contact();
-                let ft = self.sim.total_force(&xt);
+                let ft = self.force(&xt);
                 let rt = norm(&ft);
                 if rt < rn {
                     (x, f, rn) = (xt, ft, rt);
@@ -773,7 +795,7 @@ impl Problem {
                     .collect();
                 self.sim.set_state(&xt, &self.v0, &s);
                 self.sim.refresh_contact();
-                let ft = self.sim.total_force(&xt);
+                let ft = self.force(&xt);
                 let rt = norm(&ft);
                 (x, f, rn) = (xt, ft, rt);
                 continue;
@@ -1388,7 +1410,7 @@ impl Problem {
             .into_iter()
             .map(|mut b| {
                 for r in 0..3 {
-                    b[r][r] += self.sigma;
+                    b[r][r] += self.sigma + self.visc;
                 }
                 // Symmetrise; fall back to the inverted |diagonal| if not positive definite.
                 for r in 0..3 {
@@ -1482,7 +1504,7 @@ impl Problem {
         let (mut best, mut best_rr) = (lam.clone(), rr);
         while it < iters && rr > self.cg_tol * self.cg_tol * b2 {
             let mut kp = if exact { self.k_mul(x, &p) } else { self.k_mul_fd(x, &p) };
-            axpy(&mut kp, sigma, &p);
+            axpy(&mut kp, sigma + self.visc, &p);
             project(&mut kp);
             let pkp = dot(&p, &kp);
             if pkp <= 0.0 {
@@ -1955,6 +1977,8 @@ fn main() {
         v0: vec![[0.0; 3]; xs.len()],
         newton: flag("--newton", 20.0) as usize,
         sigma: 0.0,
+        visc: 0.0,
+        anchor: Vec::new(),
         last_residual: (0.0, 0.0),
         newton_cg: flag("--newton-cg", 100.0) as usize,
         last_newton: 0,
@@ -2161,6 +2185,14 @@ fn main() {
     let ray = p.rayleigh(&xs);
     let sigma = flag("--shift", 1e-3) * ray.abs();
     p.sigma = sigma;
+    p.visc = flag("--visc", 0.0) * ray.abs();
+    if p.visc > 0.0 {
+        p.anchor = xs.clone();
+        println!(
+            "viscosity: c = {:.3e} (anchor: the state at the end of the dynamics)",
+            p.visc
+        );
+    }
     let mut x = p.equilibrium(&theta, &xs, flag("--relax0", relax as f64) as usize);
     if args.iter().any(|a| a == "--stress") {
         // Stress at the equilibrium (with --theta-init theta_final.npy and the fitted state as
