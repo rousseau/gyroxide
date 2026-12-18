@@ -15,9 +15,11 @@ manifeste TOML par jeu (benchmarks/<jeu>.toml ; spécification : docs/benchmark.
   mesh      `gyroxide mesh` + `gyroxide clean` à l'âge de départ (`maillage.depart`) ; rien pour un maillage existant
   simulate  commande `bin/lance` de la simulation (jamais exécutée ici : un calcul long attend le message écrit de François) ;
             `simulation.temps = "aire_atlas"` : écrit d'abord simulation.toml, loi de croissance tabulée propre au jeu
+  executer  la simulation de la passe (--passe n), ici même : à lancer dans un calcul de `bin/lance` (tools/bench_calage.sh)
   measure   mesures par âge (scorecard de `gyroxide eval` ; ligne de référence « âge précédent contre âge » pour un atlas à
             correspondance de sommets ; `cible = "atlas_dhcp"` ; contrôle des surfaces contre `surfaces.controle`, ICP rigide,
             controle.tsv) ; comparées à la référence du manifeste s'il y en a une
+  caler     calage de la loi après la passe n : (1 + a_k) x sqrt(A_atlas / A_sim) à chaque âge ; cale.ok sous 5 % d'écart
   report    tableau TSV par âge (<travail>/<jeu>/rapport.tsv) ; --envoi copie <travail>/<jeu> (hors source) sur Garage
 
 Temps : t = (âge - âge_0) / (âge_1 - âge_0), âge_0 et âge_1 les bornes `temps.debut`, `temps.fin` du manifeste, dans l'unité
@@ -39,7 +41,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 UNITES = {"SG": "semaines de gestation", "JG": "jours de gestation", "JPN": "jours postnatals"}
-ETAPES = ["plan", "fetch", "bids", "surfaces", "mesh", "simulate", "measure", "report"]
+ETAPES = ["plan", "fetch", "bids", "surfaces", "mesh", "simulate", "executer", "measure", "caler", "report"]
 STATUTS = {"valide", "brouillon"}
 # Cible des tables de labels : la segmentation d'entrée de `surfx run --bids` (BOUNTI-19, table `bounti19` de
 # surfoxide-mask), `derivatives/medx-bounti/sub-X/ses-Y/anat/sub-X_ses-Y_desc-bounti_dseg.nii.gz`. Une classe latéralisée
@@ -112,8 +114,39 @@ def temps_normalise(m, age):
 
 
 def motif(gabarit, age, **kw):
-    """Remplace {age} (et {cote}, {participant}…) dans un gabarit de nom de fichier."""
+    """Remplace {age} (et {cote}, {participant}, {session}…) dans un gabarit de nom de fichier."""
     return gabarit.format(age=age, **kw)
+
+
+def contexte(m, age):
+    """Champs de gabarit propres à un jeu à sujets (`donnees.participants`) : participant et séance de l'âge."""
+    if "_participant" not in m:
+        return {}
+    return {"participant": m["_participant"], "session": m["_seances"][age]}
+
+
+def choisir_participant(m, pid=None):
+    """Jeu à sujets (Babofet) : les participants sont lus dans le participants.tsv du jeu (jamais dans ce dépôt public),
+    les âges et les séances dans sub-<id>_sessions.tsv (colonnes session_id, gestational_age). Le jeu devient
+    <nom>-<id> (dossiers locaux et Garage, privés). Sans `pid`, le premier participant."""
+    d = m["donnees"]
+    if "participants" not in d:
+        return m
+    def lire_tsv(chemin):
+        t = subprocess.run(["rclone", "cat", f"{d['source']}/{chemin}"], capture_output=True, text=True, check=True).stdout
+        return list(csv.DictReader(t.splitlines(), delimiter="\t"))
+    ids = [r["participant_id"].removeprefix("sub-") for r in lire_tsv(d["participants"])]
+    pid = pid or ids[0]
+    if pid not in ids:
+        sys.exit(f"participant {pid} absent de {d['participants']} ({len(ids)} participants)")
+    seances = lire_tsv(d["seances"].format(participant=pid))
+    m["_participant"] = pid
+    m["_seances"] = {int(round(float(r["gestational_age"]))): r["session_id"].removeprefix("ses-") for r in seances}
+    m["temps"]["ages"] = sorted(m["_seances"])
+    m["jeu"]["nom"] = f"{m['jeu']['nom']}-{pid}"
+    if "inclure" in d:
+        d["inclure"] = [x.format(participant=pid) for x in d["inclure"]]
+    return m
 
 
 def table_labels(m):
@@ -251,13 +284,25 @@ def fetch(m, travail):
     src = source_locale(m, travail)
     if not src.is_dir() or not any(src.iterdir()):
         src.mkdir(parents=True, exist_ok=True)
-        subprocess.run(["rclone", "copy", m["donnees"]["source"], str(src)], check=True)
+        filtres = [x for motif_ in m["donnees"].get("inclure", []) for x in ("--include", motif_)]
+        subprocess.run(["rclone", "copy", m["donnees"]["source"], str(src)] + filtres, check=True)
     d = dossier_jeu(m, travail)
     d.mkdir(parents=True, exist_ok=True)
     prov = provenance(m, src)
     (d / "provenance.json").write_text(json.dumps(prov, indent=1, ensure_ascii=False) + "\n")
     print(f"fetch : {len(prov['fichiers'])} fichiers, provenance {d / 'provenance.json'}")
     return prov
+
+
+def echelle_mirtk(path):
+    """Facteurs d'échelle (sx, sy, sz, sans unité) d'une transformation affine MIRTK (.dof binaire : en-tête de 12 octets,
+    puis 12 paramètres float64 gros-boutiste tx, ty, tz, rx, ry, rz, sx, sy, sz (en %), cisaillements)."""
+    import numpy as np
+    b = open(path, "rb").read()
+    v = np.frombuffer(b[12:12 + 12 * 8], dtype=">f8")
+    if np.any(v[3:6]) or np.any(v[9:12]):
+        raise ValueError(f"{path} : rotation ou cisaillement non nuls, non pris en charge")
+    return v[6:9] / 100.0
 
 
 def bids(m, travail):
@@ -276,10 +321,16 @@ def bids(m, travail):
         seg = d / "derivatives" / "medx-bounti" / f"sub-{jeu}" / f"ses-{a}" / "anat"
         anat.mkdir(parents=True, exist_ok=True)
         seg.mkdir(parents=True, exist_ok=True)
-        nib.save(nib.load(src / motif(vol["t2w"], a)), anat / f"sub-{jeu}_ses-{a}_T2w.nii.gz")
-        lab = nib.load(src / motif(vol["labels"], a))
-        out = remapper(np.rint(lab.get_fdata()).astype(int), table, lab.affine)
-        nib.save(nib.Nifti1Image(out, lab.affine), seg / f"sub-{jeu}_ses-{a}_desc-bounti_dseg.nii.gz")
+        ctx = contexte(m, a)
+        t2, lab = nib.load(src / motif(vol["t2w"], a, **ctx)), nib.load(src / motif(vol["labels"], a, **ctx))
+        aff_t2, aff_lab = t2.affine, lab.affine
+        if vol.get("echelle_mirtk"):
+            # atlas dans un espace commun mis à l'échelle (dHCP volumétrique) : retour à la taille native de l'âge
+            inv = np.diag(list(1.0 / echelle_mirtk(src / motif(vol["echelle_mirtk"], a))) + [1.0])
+            aff_t2, aff_lab = inv @ aff_t2, inv @ aff_lab
+        nib.save(nib.Nifti1Image(np.asanyarray(t2.dataobj), aff_t2), anat / f"sub-{jeu}_ses-{a}_T2w.nii.gz")
+        out = remapper(np.rint(lab.get_fdata()).astype(int), table, aff_lab)
+        nib.save(nib.Nifti1Image(out, aff_lab), seg / f"sub-{jeu}_ses-{a}_desc-bounti_dseg.nii.gz")
     print(f"bids : {len(m['temps']['ages'])} séances dans {d}")
     return 0
 
@@ -319,7 +370,14 @@ def intrinseques(path):
     v, f = g.darrays[0].data.astype(float), g.darrays[1].data.astype(int)
     h = ConvexHull(v)
     a = aire(v, f)
-    return {"aire_mm2": a, "gi": a / h.area, "enveloppe_mm3": float(h.volume)}
+    # profondeur de chaque sommet sous l'enveloppe convexe (distance au plan de facette le plus proche, par blocs)
+    eq = h.equations
+    prof = np.empty(len(v))
+    for i in range(0, len(v), 20000):
+        prof[i:i + 20000] = np.min(-(v[i:i + 20000] @ eq[:, :3].T + eq[:, 3]), axis=1)
+    prof = np.clip(prof, 0.0, None)
+    return {"aire_mm2": a, "gi": a / h.area, "enveloppe_mm3": float(h.volume),
+            "profondeur_p50_mm": float(np.percentile(prof, 50)), "profondeur_p95_mm": float(np.percentile(prof, 95))}
 
 
 def pial_atlas(m, travail, age):
@@ -346,9 +404,12 @@ def loi_aire_atlas(m, travail):
     return ts, ex, hs
 
 
-def config_simulation(m, travail):
+def config_simulation(m, travail, refaire=False):
     """Écrit <travail>/<jeu>/simulation.toml : tallinen2016 (`gyroxide preset`), loi [schedule] remplacée par la loi tabulée
-    du jeu ; rend son chemin."""
+    du jeu ; rend son chemin. Une loi déjà écrite (éventuellement recalée par `caler`) est gardée, sauf `refaire`."""
+    p = dossier_jeu(m, travail) / "simulation.toml"
+    if p.is_file() and not refaire:
+        return p
     ts, ex, hs = loi_aire_atlas(m, travail)
     base = subprocess.run([gyroxide_exe(), "preset", "tallinen2016"], capture_output=True, text=True, check=True).stdout
     debut, fin = base.index("[schedule]"), base.index("\n[", base.index("[schedule]") + 1)
@@ -357,9 +418,149 @@ def config_simulation(m, travail):
            f"t = {ts}\na = {ex}\nh = {hs}\n")
     if m["temps"]["unite"] == "SG":
         loi += f"ga_weeks = {[float(a) for a in m['temps']['ages']]}\n"
-    p = dossier_jeu(m, travail) / "simulation.toml"
     p.write_text(base[:debut] + loi + base[fin:])
     return p
+
+
+def label_passe(m, passe):
+    """Label du run de la passe de calage `passe` (1 : le label du manifeste ; n > 1 : <label>p<n>) ; variante (`--variante`) :
+    <label><nom de la variante>."""
+    lab = m["simulation"]["label"]
+    if m.get("_variante"):
+        lab = lab + m["_variante"]["nom"]
+    if m.get("_resolution") is not None:
+        lab = lab + "r" + str(m["_resolution"]).replace(".", "")
+    if m.get("_trace"):
+        lab = lab + "tr"
+    return lab if passe <= 1 else f"{lab}p{passe}"
+
+
+def config_variante(m, travail):
+    """Variante de la loi calée (`--variante`, ex. épaisseur de la couche qui croît multipliée par f : facteur_h) :
+    simulation-<nom>.toml, copie de simulation.toml (loi courante, calée) avec H(t) multipliée par facteur_h."""
+    d, v = dossier_jeu(m, travail), m["_variante"]
+    p = d / f"simulation-{v['nom']}.toml"
+    if p.is_file():
+        return p  # loi de la variante déjà écrite (éventuellement recalée par caler)
+    texte = (d / "simulation.toml").read_text()
+    ts, ex, hs = lire_loi(d / "simulation.toml")
+    i = texte.index("\nh = ") + 1
+    j = texte.index("\n", i)
+    f0, f1 = v["facteur_h"], v.get("facteur_h_fin", v["facteur_h"])
+    h2 = [round(x * (f0 + (f1 - f0) * t), 6) for x, t in zip(hs, ts)]
+    p.write_text(texte[:i] + f"h = {h2}  # variante {v['nom']} : H x ({f0} -> {f1}) en t" + texte[j:])
+    return p
+
+
+def racine_resolution(m, travail):
+    """Racine d'étude des sorties d'une résolution de maillage (`--resolution e`) : <travail>/<jeu>/res-<e> ; sans elle, None
+    (sorties dans le BIDS du jeu)."""
+    e = m.get("_resolution")
+    return None if e is None else dossier_jeu(m, travail) / f"res-{e}"
+
+
+def run_dir(m, travail, passe):
+    sub, a0 = participant(m), m.get("maillage", {}).get("depart", m["temps"]["ages"][0])
+    base = racine_resolution(m, travail) or (dossier_jeu(m, travail) / "bids")
+    return base / "derivatives" / "gyroxide" / f"sub-{sub}" / f"ses-{a0}" / "anat" / f"run-{label_passe(m, passe)}"
+
+
+def maillage_resolution(m, travail):
+    """Sensibilité à la résolution (`--resolution e`) : surfaces surfx de l'âge de départ avec des arêtes de e mm, puis
+    `gyroxide mesh` et `clean`, sous <travail>/<jeu>/res-<e> (--output-dir) : les surfaces de l'atlas servant aux mesures ne
+    changent pas. Rien si le maillage existe déjà."""
+    r, sub = racine_resolution(m, travail), participant(m)
+    a0 = m.get("maillage", {}).get("depart", m["temps"]["ages"][0])
+    cote = m.get("surfaces", {}).get("cote", "L")
+    anat = r / "derivatives" / "gyroxide" / f"sub-{sub}" / f"ses-{a0}" / "anat"
+    pre = f"sub-{sub}_ses-{a0}_hemi-{cote}"
+    if (anat / f"{pre}_desc-clean_tet.vtu").is_file():
+        return 0
+    bids_ = str(dossier_jeu(m, travail) / "bids")
+    for args in ([surfx(), "run", "--bids", bids_, "--participant", sub, "--session", str(a0), "--hemi", cote, "--edge",
+                  str(m["_resolution"]), "--output-dir", str(r)],
+                 [gyroxide_exe(), "mesh", "--bids", bids_, "--participant", sub, "--session", str(a0), "--hemi", cote,
+                  "--output-dir", str(r)],
+                 [gyroxide_exe(), "clean", str(anat / f"{pre}_desc-tetgen_tet.vtu"), str(anat / f"{pre}_desc-clean_tet.vtu")]):
+        if subprocess.run(args).returncode:
+            print("maillage_resolution : échec de " + " ".join(args))
+            return 1
+    return 0
+
+
+def executer(m, travail, passe):
+    """Simulation de la passe, ici même (dans un calcul de `bin/lance`) : la commande du manifeste avec l'exécutable gyroxide
+    et le label de la passe ; rien si ce run est déjà fini (status.json « done »)."""
+    st = run_dir(m, travail, passe) / "status.json"
+    if st.is_file() and json.loads(st.read_text()).get("state") == "done":
+        print(f"executer : passe {passe} déjà faite ({st.parent})")
+        return 0
+    config_simulation(m, travail)
+    cmd = commandes(m, travail, "")["simulate"][0]
+    if m.get("_variante"):
+        cmd = cmd.replace(str(dossier_jeu(m, travail) / "simulation.toml"), str(config_variante(m, travail)))
+    cmd = cmd[cmd.index(" -- ") + 4:].strip("'")  # la commande passée à bin/lance
+    if m.get("_resolution") is not None:
+        if maillage_resolution(m, travail):
+            return 1
+        cmd += f" --output-dir {racine_resolution(m, travail)}"
+    if m.get("_trace"):
+        cmd += f" --trace-every {m['_trace']}"  # positions de tous les nœuds (E147 : champ comparé à l'image)
+    args = shlex.split(cmd.replace("cargo run --release -p gyroxide-cli --", shlex.quote(gyroxide_exe())))
+    args = [label_passe(m, passe) if (i > 0 and args[i - 1] == "--label") else x for i, x in enumerate(args)]
+    if (st.parent).is_dir():
+        shutil.rmtree(st.parent)  # passe interrompue : on la refait
+    print("executer : " + " ".join(args), flush=True)
+    return subprocess.run(args).returncode
+
+
+def lire_loi(path):
+    with open(path, "rb") as f:
+        sch = tomllib.load(f)["schedule"]
+    return sch["t"], sch["a"], sch["h"]
+
+
+def prefixe(m):
+    """Préfixe des fichiers de la loi : simulation (loi du jeu) ou simulation-<variante>."""
+    pre = f"simulation-{m['_variante']['nom']}" if m.get("_variante") else "simulation"
+    if m.get("_resolution") is not None:
+        pre += "-r" + str(m["_resolution"]).replace(".", "")
+    return pre
+
+
+def caler(m, travail, passe, tolerance=0.05):
+    """Calage de la loi après la passe `passe` (décision de François du 16 décembre, « caler a(t) sur l'aire obtenue ») :
+    à chaque nœud k (un âge de l'atlas), l'étirement 1 + a_k est multiplié par sqrt(A_atlas / A_sim), l'aire suivant le
+    carré de l'étirement ; la loi de la passe est gardée (simulation_p<n>.toml). Écrit cale.ok et ne change rien si l'écart
+    d'aire est sous `tolerance` à chaque âge. Rend l'écart maximal."""
+    d, pre = dossier_jeu(m, travail), prefixe(m)
+    tsv = d / f"{pre}_p{passe}.tsv"
+    lignes = list(csv.DictReader(open(tsv), delimiter="\t"))
+    ecart = max(abs(float(r["rapport_aire"]) - 1.0) for r in lignes)
+    ok = d / ("cale.ok" if pre == "simulation" else f"cale-{m['_variante']['nom']}.ok")
+    if ecart < tolerance:
+        ok.write_text(f"passe {passe} : écart d'aire maximal {ecart:.3f} < {tolerance}\n")
+        print(f"caler : passe {passe}, écart d'aire maximal {ecart:.3f} : calé")
+        return ecart
+    ok.unlink(missing_ok=True)
+    conf = d / f"{pre}.toml"
+    if (d / f"{pre}_p{passe}.toml").is_file():
+        # déjà recalée après cette passe (calcul relancé) : ne pas recaler deux fois
+        print(f"caler : passe {passe}, loi déjà recalée ({pre}_p{passe}.toml), inchangée")
+        return ecart
+    ts, ex, hs = lire_loi(conf)
+    shutil.copy(conf, d / f"{pre}_p{passe}.toml")
+    rapport = {round(float(r["t_atlas"]), 4): float(r["rapport_aire"]) for r in lignes}
+    nouveau = []
+    for t, a in zip(ts, ex):
+        r = rapport.get(round(t, 4))
+        nouveau.append(round((1.0 + a) / r ** 0.5 - 1.0, 6) if r else a)
+    texte = conf.read_text()
+    i = texte.index("\na = ") + 1
+    j = texte.index("\n", i)
+    conf.write_text(texte[:i] + f"a = {nouveau}" + f"  # recalée après la passe {passe}" + texte[j:])
+    print(f"caler : passe {passe}, écart d'aire maximal {ecart:.3f} : loi recalée, a(1) {ex[-1]:.3f} -> {nouveau[-1]:.3f}")
+    return ecart
 
 
 def gyroxide_exe():
@@ -385,7 +586,7 @@ def mesh(m, travail):
     return 0
 
 
-def measure(m, travail):
+def measure(m, travail, passe=1):
     """Mesures par âge. Atlas à correspondance de sommets au format dHCP : ligne de référence de `gyroxide eval
     --persistence` (âge précédent contre âge), comparée à la référence du manifeste (`mesure.reference`)."""
     sys.path.insert(0, str(ROOT / "tools"))
@@ -395,7 +596,7 @@ def measure(m, travail):
     d.mkdir(parents=True, exist_ok=True)
     rc = controle_surfaces(m, travail) if m.get("surfaces", {}).get("controle") else 0
     if m.get("simulation", {}).get("label"):
-        rc |= mesure_simulation(m, travail)
+        rc |= mesure_simulation(m, travail, passe)
     if mes.get("cible") == "atlas_dhcp":
         return rc | mesure_contre_dhcp(m, travail, d, scorecard)
     if mes.get("ligne_reference") != "persistence":
@@ -415,20 +616,21 @@ def measure(m, travail):
     return 1 if echecs else 0
 
 
-def mesure_simulation(m, travail):
+def mesure_simulation(m, travail, passe=1):
     """Simulation (run-<simulation.label>) contre l'atlas à chaque âge : sortie de la simulation au temps normalisé le plus
     proche de celui de l'âge, grandeurs intrinsèques des deux surfaces (la triangulation n'est pas commune) :
     <travail>/<jeu>/simulation.tsv."""
     d, sub = dossier_jeu(m, travail), participant(m)
     cote = m.get("surfaces", {}).get("cote", "L")
     a0 = m.get("maillage", {}).get("depart", m["temps"]["ages"][0])
-    run = d / "bids" / "derivatives" / "gyroxide" / f"sub-{sub}" / f"ses-{a0}" / "anat" / f"run-{m['simulation']['label']}"
+    run = run_dir(m, travail, passe)
     seq = run / "sequence.tsv"
     if not seq.is_file():
         print(f"measure : simulation absente ({seq})")
         return 0
     sorties = [(float(r["time"]), r["file"]) for r in csv.DictReader(open(seq), delimiter="\t")]
-    lignes = ["age\tt_atlas\tt_simulation\taire_atlas_mm2\taire_sim_mm2\trapport_aire\tgi_atlas\tgi_sim\trapport_gi"]
+    lignes = ["age\tt_atlas\tt_simulation\taire_atlas_mm2\taire_sim_mm2\trapport_aire\tgi_atlas\tgi_sim\trapport_gi"
+              "\tprof95_atlas_mm\tprof95_sim_mm\trapport_prof95"]
     for a in m["temps"]["ages"]:
         t = temps_normalise(m, a)
         ts, f = min(sorties, key=lambda x: abs(x[0] - t))
@@ -436,8 +638,13 @@ def mesure_simulation(m, travail):
             continue
         at, sm = intrinseques(pial_atlas(m, travail, a)), intrinseques(run / f)
         lignes.append(f"{a}\t{t:.4f}\t{ts:.4f}\t{at['aire_mm2']:.1f}\t{sm['aire_mm2']:.1f}\t{sm['aire_mm2'] / at['aire_mm2']:.3f}\t"
-                      f"{at['gi']:.3f}\t{sm['gi']:.3f}\t{sm['gi'] / at['gi']:.3f}")
+                      f"{at['gi']:.3f}\t{sm['gi']:.3f}\t{sm['gi'] / at['gi']:.3f}\t"
+                      f"{at['profondeur_p95_mm']:.3f}\t{sm['profondeur_p95_mm']:.3f}\t"
+                      f"{sm['profondeur_p95_mm'] / at['profondeur_p95_mm']:.3f}")
     (d / "simulation.tsv").write_text("\n".join(lignes) + "\n")
+    (d / f"{prefixe(m)}_p{passe}.tsv").write_text("\n".join(lignes) + "\n")
+    if m.get("_variante") or m.get("_resolution") is not None:
+        (d / f"{prefixe(m)}.tsv").write_text("\n".join(lignes) + "\n")  # dernière passe de la variante
     print(f"measure : simulation contre l'atlas, {len(lignes) - 1} âges, {d / 'simulation.tsv'}")
     return 0
 
@@ -455,7 +662,11 @@ def controle_surfaces(m, travail):
         pre = anat / f"ses-{a}" / "anat" / f"sub-{sub}_ses-{a}_hemi-{cote}"
         ref = source_locale(m, travail) / motif(surf["controle"], a, cote=cote)
         pial, white = Path(f"{pre}_pial.surf.gii"), Path(f"{pre}_white.surf.gii")
-        if not (pial.is_file() and white.is_file() and ref.is_file()):
+        if not ref.is_file():
+            # copie sans source/ (calcul sur une autre machine, données rapatriées de Garage) : contrôle sauté
+            print(f"measure : contrôle, âge {a} : surface de référence absente ({ref}), contrôle sauté")
+            continue
+        if not (pial.is_file() and white.is_file()):
             print(f"measure : contrôle, âge {a} : surface absente")
             rc = 1
             continue
@@ -536,12 +747,39 @@ def main(argv=None):
     ap.add_argument("--machine", default=os.environ.get("OXIDE_MACHINE", "pgx"), help="machine de la simulation (bin/lance)")
     ap.add_argument("--envoi", action="store_true", help="report : copie les sorties sur garage:dev-oxide/bench/<jeu>")
     ap.add_argument("--verifier", action="store_true", help="vérifie les manifestes et s'arrête")
+    ap.add_argument("--participant", help="jeu à sujets : identifiant (sans sub-), défaut le premier de participants.tsv")
+    ap.add_argument("--variante", help="variante de la loi courante, ex. h1.5 (épaisseur H de la couche qui croît x 1,5), "
+                    "ou h1.5-1.0 (facteur variable, linéaire en t de 1,5 à 1,0, nom h15a10) : "
+                    "run <label>h15[p<n>], simulation-h15.toml et _p<n>.tsv ; calage possible (cale-h15.ok)")
+    ap.add_argument("--trace-every", type=int, help="écrit les positions de tous les nœuds tous les n pas (run <label>tr) : "
+                    "champ de déformation comparé à l'image (tools/champ_image.py, E147)")
+    ap.add_argument("--resolution", type=float, help="sensibilité au maillage : arêtes surfx de l'âge de départ en mm "
+                    "(sorties sous <jeu>/res-<e>, run <label>r<e>) ; loi courante (ou de la variante)")
+    ap.add_argument("--passe", type=int, default=1, help="passe de calage (executer, measure, caler ; run-<label>p<n>)")
+    ap.add_argument("--nom", action="store_true", help="affiche le nom du jeu de chaque manifeste et s'arrête")
     args = ap.parse_args(argv)
     try:
-        ms = [lire(p) for p in args.manifestes]
+        ms = [choisir_participant(lire(p), args.participant) for p in args.manifestes]
+        for m in ms:
+            if args.resolution is not None:
+                m["_resolution"] = args.resolution
+            if args.trace_every:
+                m["_trace"] = args.trace_every
+        if args.variante:
+            v = re.fullmatch(r"h([0-9]+(?:\.[0-9]+)?)(?:-([0-9]+(?:\.[0-9]+)?))?", args.variante)
+            if not v:
+                raise ManifesteInvalide(f"--variante {args.variante} : attendu h<f> ou h<f0>-<f1>, ex. h1.5 ou h1.5-1.0")
+            for m in ms:
+                m["_variante"] = {"nom": args.variante.replace(".", "").replace("-", "a"), "facteur_h": float(v[1])}
+                if v[2]:
+                    m["_variante"]["facteur_h_fin"] = float(v[2])
     except ManifesteInvalide as e:
         print(f"manifeste invalide : {e}", file=sys.stderr)
         return 2
+    if args.nom:
+        for m in ms:
+            print(m["jeu"]["nom"])
+        return 0
     if args.verifier:
         for m in ms:
             print(f"{m['_chemin']} : valide ({m['jeu']['statut']})")
@@ -568,8 +806,12 @@ def main(argv=None):
                     print(f"[simulate] loi de croissance : {config_simulation(m, args.travail)}")
                 for c in commandes(m, args.travail, args.machine)[e]:
                     print(f"[{e}] {c}")
+            elif e == "executer":
+                rc |= executer(m, args.travail, args.passe)
             elif e == "measure":
-                rc |= measure(m, args.travail)
+                rc |= measure(m, args.travail, args.passe)
+            elif e == "caler":
+                caler(m, args.travail, args.passe)
             elif e == "report":
                 rc |= report(m, args.travail, args.envoi)
     return rc

@@ -1,27 +1,45 @@
-# Babofet (babouin fœtal, IRM longitudinale) : E134. Un sujet aujourd'hui, d'autres ensuite : participants lus dans
-# sourcedata/participants.tsv (aucun code de sujet dans ce dépôt public). Segmentations longiseg (dseg.tsv du jeu).
+# Babofet (babouin fœtal, IRM longitudinale) : E134. Jeu à sujets : participants lus dans sourcedata/participants.tsv, âges
+# et séances dans sub-<id>_sessions.tsv (aucun code de sujet dans ce dépôt public) ; `--participant <id>` (défaut : le
+# premier). Segmentations longiseg (dseg.tsv du jeu : 1 LCS, 2 substance blanche, 3 substance grise, 4 ventricule),
+# volumes NiftyMIC, même grille (0,5 mm).
 [jeu]
 nom = "babofet"
 espece = "babouin"
-description = "Babofet : IRM fœtale longitudinale du babouin, jours de gestation 92 à 155"
-statut = "brouillon"
+description = "Babofet : IRM fœtale longitudinale du babouin, jours de gestation 92 à 155 (premier sujet)"
+statut = "valide"
 licence = "données de laboratoire, non publiques"
 
 [temps]
 unite = "JG"
-ages = [92, 99, 106, 112, 120, 126, 134, 148, 155]  # séances du premier sujet (sessions.tsv) ; par sujet ensuite
+ages = [92, 99, 106, 112, 120, 126, 134, 148, 155]  # remplacés par les séances du participant choisi
+debut = 92
+fin = 155
 
 [donnees]
 source = "garage:animal-baboon-fetal"
 participants = "sourcedata/participants.tsv"
+seances = "sourcedata/sub-{participant}/sub-{participant}_sessions.tsv"
+inclure = ["derivatives/longiseg/sub-{participant}/**", "derivatives/niftymic/sub-{participant}/*/anat/*rec-niftymic_desc-brain_T2w.nii.gz"]
 
 [donnees.volumes]
-t2w = "derivatives/niftymic/sub-{participant}/ses-{session}/anat/"   # à préciser (E134)
+t2w = "derivatives/niftymic/sub-{participant}/ses-{session}/anat/sub-{participant}_ses-{session}_rec-niftymic_desc-brain_T2w.nii.gz"
 labels = "derivatives/longiseg/sub-{participant}/ses-{session}/anat/sub-{participant}_ses-{session}_desc-longiseg_dseg.nii.gz"
 
 [surfaces]
 fournies = false
 cote = "L"
+options_surfx = ["--edge", "0.35"]  # voxels de 0,5 mm, comme le macaque
 
 [labels]
-# à remplir (E134) depuis derivatives/longiseg/dseg.tsv
+1 = "lcs"
+2 = "substance_blanche"
+3 = "cortex"
+4 = "ventricule_lateral"
+
+[maillage]
+depart = 92
+
+[simulation]
+temps = "aire_atlas"
+label = "complet"
+commande = "{gyroxide} run --bids {bids} --participant {participant} --session {age0} --label complet --hemi {cote} --mesh-desc clean --config {config} --uniform-growth --no-midplane"

@@ -108,7 +108,7 @@ gyroxide et de surfoxide. Envoyée sur Garage avec les mesures et le rapport.
 | `macaque-onprc.toml` | macaque rhésus ONPRC 2.0 | JG 85–155 (7 âges) | `garage:atlas/animal/onprc-fetal-macaque-2.0` | valide (E132) |
 | `macaque-rhesus.toml` | macaque rhésus fœtal (rhesus-fetal), T2w + labels 2019 | JG 85, 110, 135 | `garage:atlas/animal/rhesus-fetal` | valide (E132) |
 | `furet-ohsu.toml` | furet OHSU | JPN 8–38 (6 âges) | `garage:atlas/animal/ohsu-ferret` | valide (E133) |
-| `babofet.toml` | Babofet, babouin fœtal longitudinal | JG 92–155 (premier sujet) | `garage:animal-baboon-fetal` | brouillon (E134) |
+| `babofet.toml` | Babofet, babouin fœtal longitudinal | JG 92–155 (premier sujet) | `garage:animal-baboon-fetal` | valide (E134) |
 
 ## Validation sur dHCP (15 décembre 2026, PGX)
 
@@ -207,6 +207,74 @@ ils mesurent le coût, pas le développement. Pour l'article, chaque jeu simule 
   `simulation.tsv`. La triangulation n'étant pas commune, pas de mesure sommet à sommet.
 - **Coût** (essais de 2 000 pas, PGX, en parallèle d'E125) : CRL 51 ms/pas et 392 000 pas jusqu'à t = 1 (≈ 5,6 h) ; macaque
   41 ms/pas et 308 000 pas (≈ 3,5 h) ; furet 39 ms/pas et 238 000 pas (≈ 2,6 h). Le contact coûtera plus une fois plissé.
+
+## dHCP volumétrique et rhesus-fetal (16 décembre 2026)
+
+- `dhcp-volumetrique.toml` : l'atlas volumétrique dHCP (T2w, tissus dhcp-19 = codes BOUNTI-19) passe par la même chaîne que les
+  autres jeux, référence humaine du benchmark. **Piège** : les 16 semaines sont dans un espace commun mis à l'échelle (environ
+  300 mL chacune) ; `donnees.volumes.echelle_mirtk` lit l'échelle de chaque semaine dans les affines MIRTK fournies
+  (`transformations/affine-<w>.dof`, sx, sy, sz en %) et ramène les volumes à leur taille native (68 mL à SG 21, 364 mL à SG 36).
+  Arêtes surfx de 0,3 mm ; 16 semaines ; maillage SG 21 : 84 331 nœuds ; loi a(1) = 1,58 ; 12,4 ms/pas, environ 645 000 pas.
+- `macaque-rhesus.toml` : simulation complète ajoutée (loi a(1) = 1,31 entre G85 et G135).
+
+## Calage de la loi de croissance (décision de François du 16 décembre)
+
+Les simulations complètes du 15 décembre suivaient l'indice de gyrification de l'atlas à 5–15 % près, mais leur aire n'atteignait
+que la moitié de celle de l'atlas au dernier âge : la croissance est limitée à la couche corticale et le cœur la retient, si bien
+que (1 + a)² = A(âge) / A(âge₀) sous-estime l'étirement nécessaire. Choix : **caler a(t) sur l'aire obtenue**, le modèle restant
+celui de Tallinen.
+
+- `--etapes caler --passe n` : à chaque nœud k (un âge), 1 + a_k ← (1 + a_k) · sqrt(A_atlas / A_sim), A_sim mesurée à la passe n
+  (`simulation_p<n>.tsv`) ; la loi de la passe est gardée (`simulation_p<n>.toml`) ; sous 5 % d'écart d'aire à chaque âge, la loi
+  n'est plus changée et `cale.ok` est écrit.
+- `--etapes executer --passe n` : la simulation de la passe ici même (run `<label>` à la passe 1, `<label>p<n>` ensuite).
+- `tools/bench_calage.sh <manifeste> [N]` enchaîne les passes (simulation, mesure, calage, envoi sur Garage) jusqu'au calage ou à
+  N passes ; une passe déjà faite n'est pas refaite (la passe 1 du CRL, du macaque et du furet est celle du 15 décembre).
+- L'indice de gyrification reste dans `simulation_p<n>.tsv` pour voir l'effet du calage sur le plissement.
+
+## Babofet (E134, 16 décembre 2026)
+
+Jeu à sujets : `donnees.participants` (participants.tsv du jeu) et `donnees.seances` (sub-<id>_sessions.tsv : âges et séances) ;
+`--participant <id>` (défaut : le premier) ; le jeu devient `babofet-<id>` (dossiers locaux et Garage, privés). Aucun code de
+sujet dans ce dépôt. Segmentations longiseg (1 LCS, 2 substance blanche, 3 substance grise, 4 ventricule ; non latéralisées) et
+volumes NiftyMIC, même grille de 0,5 mm ; arêtes surfx de 0,35 mm. Premier sujet : 9 séances (JG 92 à 155), toutes de genre 0,
+contrat respecté ; maillage JG 92 : 31 263 nœuds ; loi a(1) = 1,27. Limite : les volumes sont dans la grille de l'atlas
+rhesus-fetal (168 × 206 × 128) ; s'ils y ont été mis à l'échelle, les aires ne sont pas natives (à vérifier avec l'auteur des
+dérivées).
+
+## Sur-plissement après calage, variantes de l'épaisseur (16 décembre)
+
+Furet calé en 3 passes (aire à moins de 3 % de l'atlas à chaque âge) : l'indice de gyrification dépasse celui de l'atlas de 10 à
+27 % à partir de P20. Une même loi a(t) ne suit pas à la fois l'aire et le plissement. Essai : `--variante h<f>` (et
+`tools/bench_variante.sh`) multiplie l'épaisseur H(t) de la couche qui croît de la loi calée par f (couche plus épaisse, longueur
+d'onde des plis plus grande, moins de plis) ; run `<label>h<f>`, mesure dans `simulation-h<f>.tsv`.
+
+### Résultats (nuit du 16 au 17 décembre)
+
+Rapports simulation / atlas à l'âge intermédiaire et au dernier âge ; « calé » : loi calée sur l'aire (3 passes, écart < 3 %) ;
+« H ×f » : la même loi, épaisseur de la couche qui croît multipliée par f (non recalée : l'aire dépasse de 3 à 17 %).
+
+| jeu | loi | aire (mi / fin) | indice de gyrification (mi / fin) | écart max de l'indice |
+|---|---|---|---|---|
+| CRL (SG 29 / 37) | calé | 0,99 / 0,98 | 1,20 / 1,09 | 20 % |
+| | H ×1,5 | 1,04 / 1,08 | 1,08 / 0,82 | 18 % |
+| | H ×2 | 1,07 / 1,12 | 1,01 / 0,73 | 27 % |
+| macaque ONPRC (G122 / G155) | calé | 0,99 / 0,99 | 1,02 / 0,99 | 9 % |
+| | H ×1,25 | 1,03 / 1,04 | 0,96 / 0,88 | 14 % |
+| | H ×1,5 | 1,07 / 1,09 | 0,92 / 0,81 | 20 % |
+| rhesus-fetal (G110 / G135) | calé | 0,99 / 0,98 | 1,10 / 1,16 | 16 % |
+| | H ×1,25 | 1,03 / 1,03 | 1,05 / 1,02 | **5 %** |
+| | H ×1,5 | 1,06 / 1,08 | 1,01 / 0,95 | 5 % |
+| furet (P26 / P38) | calé | 0,97 / 0,97 | 1,17 / 1,27 | 27 % |
+| | H ×1,25 | 1,01 / 1,03 | 1,05 / 1,14 | 14 % |
+| | H ×1,5 | 1,02 / 1,05 | 0,96 / 1,01 | **4 %** |
+| | H ×2 | 1,04 / 1,08 | 0,86 / 0,84 | 16 % |
+| Babofet (JG 120 / 155) | calé | 0,99 / 0,98 | 1,02 / 0,98 | **3 %** |
+| | H ×1,25 | 1,03 / 1,05 | 0,99 / 0,92 | 9 % |
+
+Meilleure épaisseur : ×1 pour le macaque ONPRC et Babofet (ils suivent déjà l'atlas une fois l'aire calée), ×1,25 pour rhesus-fetal,
+×1,5 pour le furet ; pour le CRL, entre ×1 et ×1,5 (×1,25 à essayer). Une couche plus épaisse augmente aussi l'aire finale :
+l'épaisseur retenue doit être recalée (`tools/bench_calage.sh <manifeste> 3 h<f>`, calage de la loi de la variante).
 
 ## Reste à faire
 

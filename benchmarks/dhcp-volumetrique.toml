@@ -1,0 +1,60 @@
+# Atlas fœtal volumétrique dHCP (T2w et tissus dhcp-19, mêmes codes que BOUNTI-19) : référence humaine passée par la même
+# chaîne que les autres jeux (surfx, maillage, simulation complète), à côté de l'atlas de surfaces (dhcp.toml).
+[jeu]
+nom = "dhcp-volumetrique"
+espece = "humain"
+description = "Atlas IRM spatio-temporel du fœtus dHCP, T2w et tissus dhcp-19, 21 à 36 SG"
+statut = "valide"
+licence = "CC BY 4.0 (gin.g-node.org/kcl_cdb/fetal_brain_mri_atlas)"
+
+[temps]
+unite = "SG"
+ages = [21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36]
+
+[donnees]
+source = "garage:atlas/fetal/dhcp-fetal-volumetric"
+inclure = ["structural/t2-t*.nii.gz", "parcellations/tissue-t*_dhcp-19.nii.gz", "transformations/affine-*.dof"]
+
+[donnees.volumes]
+t2w = "structural/t2-t{age}.00.nii.gz"
+labels = "parcellations/tissue-t{age}.00_dhcp-19.nii.gz"
+# les 16 semaines sont dans un espace commun mis à l'échelle (environ 300 mL chacune) : l'échelle de chaque semaine (affine
+# MIRTK, sx, sy, sz en %) ramène à la taille native (68 mL à SG 21, 364 mL à SG 36)
+echelle_mirtk = "transformations/affine-{age}.dof"
+
+[surfaces]
+fournies = false
+cote = "L"
+# voxels natifs de 0,31 mm (SG 21) à 0,53 mm (SG 36) : arêtes de 0,3 mm
+options_surfx = ["--edge", "0.3"]
+
+[labels]
+# dhcp-19 : mêmes codes que BOUNTI-19 (ConvNetODE labels_metadata.json : eCSF G/D, GM corticale G/D, WM fœtale G/D,
+# ventricules latéraux G/D, cavum, tronc, cervelet G/D, vermis, noyaux gris G/D, thalamus G/D, 3e et 4e ventricules)
+1 = 1
+2 = 2
+3 = 3
+4 = 4
+5 = 5
+6 = 6
+7 = 7
+8 = 8
+9 = 9
+10 = 10
+11 = 11
+12 = 12
+13 = 13
+14 = 14
+15 = 15
+16 = 16
+17 = 17
+18 = 18
+19 = 19
+
+[maillage]
+depart = 21
+
+[simulation]
+temps = "aire_atlas"
+label = "complet"
+commande = "{gyroxide} run --bids {bids} --participant {participant} --session {age0} --label complet --hemi {cote} --mesh-desc clean --config {config} --uniform-growth --no-midplane"

@@ -1855,5 +1855,18 @@ Reprise d'E61 (décision de François du 8 décembre). Choix de mise en œuvre, 
     `params_final.npz` est écrit) ; `deviation_mm` trie avec `total_cmp` ;
   - `--depart depart.npz` reprend les poids w_n d'un passage précédent sans réévaluer le départ mesuré ; reprise par
     `--init params_006.npz` (dernier point accepté).
+- **Ajustement corrigé** (PGX, 15 décembre, 7 h 47 de calcul, 9 semaines en parallèle) : J 9,000 -> 6,536 (étage A, 6 itérations)
+  -> 6,317 (At0, 5 itérations) -> 6,317 (full, 1 itération, sans gain). Aucune évaluation à perte infinie.
+- **Critère 3** (écart absolu rms en mm à l'équilibre des paramètres finaux, contre l'ajustement final de la chaîne `paper_r0857`) :
+
+| SG | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 |
+|---|---|---|---|---|---|---|---|---|---|
+| trajectoire / chaîne | 1,30 | 1,05 | 0,97 | 0,93 | 0,99 | 1,06 | 1,09 | 1,05 | 1,03 |
+| part du gain de la chaîne | 0,25 | 0,77 | 1,31 | 2,70 | 1,05 | 0,57 | 0,20 | 0,33 | — |
+
+  Moyenne : +3,7 % au-dessus de la chaîne, part du gain 1,03 sur SG 24–29. Tenu en moyenne, pas semaine par semaine (SG 22 à +30 %,
+  sur 0,026 mm contre 0,020 ; SG 27–29 sous 70 %). **Décision de François (16 décembre) : E125 partiel**, P07 reste ouvert pour P08 :
+  les semaines tardives (SG 27–29) demandent plus de liberté que la sigmoïde par sommet à t0 et r communs (étage A) ou un étage full
+  qui progresse.
 
 

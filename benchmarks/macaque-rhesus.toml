@@ -46,4 +46,6 @@ options_surfx = ["--edge", "0.35"]
 depart = 85
 
 [simulation]
-commande = "{gyroxide} run --bids {bids} --participant {participant} --session {age0} --label bench --hemi {cote} --mesh-desc clean --steps 20000 --uniform-growth --no-midplane"
+temps = "aire_atlas"
+label = "complet"
+commande = "{gyroxide} run --bids {bids} --participant {participant} --session {age0} --label complet --hemi {cote} --mesh-desc clean --config {config} --uniform-growth --no-midplane"

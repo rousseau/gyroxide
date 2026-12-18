@@ -131,6 +131,99 @@ class LoiAire(unittest.TestCase):
             r = bench.intrinseques(f"{d}/s.surf.gii")
         self.assertAlmostEqual(r["gi"], 1.0, places=6)
         self.assertAlmostEqual(r["aire_mm2"] / (4 * np.pi * 100), 1.0, delta=0.02)
+        self.assertLess(r["profondeur_p95_mm"], 0.1)  # sphère : tous les sommets sur l'enveloppe
+
+
+class Mirtk(unittest.TestCase):
+    def test_echelle_mirtk(self):
+        import struct
+        import tempfile
+        par = [0, 0, 0, 0, 0, 0, 158.8, 163.6, 170.9, 0, 0, 0]
+        with tempfile.NamedTemporaryFile(suffix=".dof") as f:
+            f.write(b"\x00\x0co\x9f\x00\x00\x00\x03\x00\x00\x00\x0c" + struct.pack(">12d", *par))
+            f.flush()
+            np.testing.assert_allclose(bench.echelle_mirtk(f.name), [1.588, 1.636, 1.709])
+
+
+class Calage(unittest.TestCase):
+    def _jeu(self, d, rapports):
+        import shutil
+        m = bench.lire(ROOT / "benchmarks/furet-ohsu.toml")
+        j = Path(d) / "furet-ohsu"
+        j.mkdir()
+        ts = [0.0, 0.2, 0.4, 0.6, 0.8, 1.0]
+        (j / "simulation.toml").write_text(f"[dynamics]\nt_end = 1.0\n\n[schedule]\nlaw = \"tabulated\"\nt = {ts}\n"
+                                           "a = [0.0, 0.3, 0.6, 0.9, 1.2, 1.5]\nh = [0.084, 0.0756, 0.0672, 0.0588, 0.0504, 0.042]\n")
+        (j / "simulation_p1.tsv").write_text("age\tt_atlas\trapport_aire\n" + "".join(
+            f"{a}\t{t:.4f}\t{r}\n" for a, t, r in zip(m["temps"]["ages"], ts, rapports)))
+        return m, j
+
+    def test_recale_l_etirement(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            m, j = self._jeu(d, [1.0, 0.81, 0.64, 0.64, 0.5, 0.25])
+            e = bench.caler(m, d, 1)
+            self.assertAlmostEqual(e, 0.75)
+            _, a, h = bench.lire_loi(j / "simulation.toml")
+            np.testing.assert_allclose(a, [0.0, 1.3 / 0.9 - 1, 1.6 / 0.8 - 1, 1.9 / 0.8 - 1, 2.2 / 0.5 ** 0.5 - 1, 2.5 / 0.5 - 1],
+                                       atol=1e-6)
+            self.assertTrue((j / "simulation_p1.toml").is_file())
+            self.assertFalse((j / "cale.ok").exists())
+
+    def test_pas_de_double_calage(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            m, j = self._jeu(d, [1.0, 0.81, 0.64, 0.64, 0.5, 0.25])
+            bench.caler(m, d, 1)
+            a1 = bench.lire_loi(j / "simulation.toml")[1]
+            bench.caler(m, d, 1)
+            self.assertEqual(bench.lire_loi(j / "simulation.toml")[1], a1)
+
+    def test_cale_sous_5_pourcent(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            m, j = self._jeu(d, [1.0, 0.98, 1.03, 0.97, 1.04, 0.96])
+            bench.caler(m, d, 1)
+            self.assertTrue((j / "cale.ok").is_file())
+            self.assertEqual(bench.lire_loi(j / "simulation.toml")[1], [0.0, 0.3, 0.6, 0.9, 1.2, 1.5])
+
+    def test_variante_h(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            m, j = self._jeu(d, [1.0] * 6)
+            m["_variante"] = {"nom": "h15", "facteur_h": 1.5}
+            p = bench.config_variante(m, d)
+            _, a, h = bench.lire_loi(p)
+            self.assertEqual(a, [0.0, 0.3, 0.6, 0.9, 1.2, 1.5])
+            np.testing.assert_allclose(h, [0.126, 0.1134, 0.1008, 0.0882, 0.0756, 0.063])
+            self.assertEqual((bench.label_passe(m, 1), bench.label_passe(m, 3)), ("completh15", "completh15p3"))
+
+    def test_resolution_commande(self):
+        import tempfile
+        from unittest import mock
+        m = bench.lire(ROOT / "benchmarks/crl.toml")
+        m["_resolution"] = 0.25
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(bench, "maillage_resolution", return_value=0), \
+                mock.patch.object(bench, "config_simulation"), mock.patch.object(bench, "gyroxide_exe", return_value="/bin/g"), \
+                mock.patch.object(bench.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            self.assertEqual(bench.executer(m, d, 1), 0)
+            args = run.call_args[0][0]
+        self.assertEqual(args[0], "/bin/g")
+        self.assertEqual(args[args.index("--label") + 1], "completr025")
+        self.assertTrue(args[args.index("--output-dir") + 1].endswith("crl/res-0.25"))
+
+    def test_variante_h_variable(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            m, j = self._jeu(d, [1.0] * 6)
+            m["_variante"] = {"nom": "h15a10", "facteur_h": 1.5, "facteur_h_fin": 1.0}
+            _, _, h = bench.lire_loi(bench.config_variante(m, d))
+            np.testing.assert_allclose(h, [0.126, 0.0756 * 1.4, 0.0672 * 1.3, 0.0588 * 1.2, 0.0504 * 1.1, 0.042], rtol=1e-5)
+
+    def test_label_passe(self):
+        m = bench.lire(ROOT / "benchmarks/crl.toml")
+        self.assertEqual((bench.label_passe(m, 1), bench.label_passe(m, 3)), ("complet", "completp3"))
 
 
 class Sorties(unittest.TestCase):
