@@ -204,14 +204,32 @@ class Calage(unittest.TestCase):
         m = bench.lire(ROOT / "benchmarks/crl.toml")
         m["_resolution"] = 0.25
         with tempfile.TemporaryDirectory() as d, mock.patch.object(bench, "maillage_resolution", return_value=0), \
-                mock.patch.object(bench, "config_simulation"), mock.patch.object(bench, "gyroxide_exe", return_value="/bin/g"), \
+                mock.patch.object(bench, "config_loi", return_value=Path(d) / "crl/simulation-r025.toml"), \
+                mock.patch.object(bench, "gyroxide_exe", return_value="/bin/g"), \
                 mock.patch.object(bench.subprocess, "run") as run:
             run.return_value.returncode = 0
             self.assertEqual(bench.executer(m, d, 1), 0)
             args = run.call_args[0][0]
         self.assertEqual(args[0], "/bin/g")
+        self.assertEqual(args[args.index("--config") + 1], str(Path(d) / "crl/simulation-r025.toml"))
         self.assertEqual(args[args.index("--label") + 1], "completr025")
         self.assertTrue(args[args.index("--output-dir") + 1].endswith("crl/res-0.25"))
+
+    def test_calage_resolution(self):
+        """Calage à une résolution (E133, 18 décembre) : loi propre (copie de la loi du jeu ou de la variante), témoin propre."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            m, j = self._jeu(d, [1.0] * 6)
+            m["_resolution"] = 0.35
+            p = bench.config_loi(m, d)
+            self.assertEqual(p.name, "simulation-r035.toml")
+            self.assertEqual(p.read_text(), (j / "simulation.toml").read_text())
+            self.assertEqual(bench.fichier_cale(m, d).name, "cale-r035.ok")
+            m["_variante"] = {"nom": "h175a10", "facteur_h": 1.75, "facteur_h_fin": 1.0}
+            self.assertEqual(bench.config_loi(m, d).name, "simulation-h175a10-r035.toml")
+            self.assertEqual(bench.fichier_cale(m, d).name, "cale-h175a10-r035.ok")
+            del m["_resolution"]
+            self.assertEqual(bench.fichier_cale(m, d).name, "cale-h175a10.ok")
 
     def test_variante_h_variable(self):
         import tempfile

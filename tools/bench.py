@@ -495,10 +495,10 @@ def executer(m, travail, passe):
     if st.is_file() and json.loads(st.read_text()).get("state") == "done":
         print(f"executer : passe {passe} déjà faite ({st.parent})")
         return 0
-    config_simulation(m, travail)
     cmd = commandes(m, travail, "")["simulate"][0]
-    if m.get("_variante"):
-        cmd = cmd.replace(str(dossier_jeu(m, travail) / "simulation.toml"), str(config_variante(m, travail)))
+    loi = config_loi(m, travail)
+    if loi.name != "simulation.toml":
+        cmd = cmd.replace(str(dossier_jeu(m, travail) / "simulation.toml"), str(loi))
     cmd = cmd[cmd.index(" -- ") + 4:].strip("'")  # la commande passée à bin/lance
     if m.get("_resolution") is not None:
         if maillage_resolution(m, travail):
@@ -512,6 +512,24 @@ def executer(m, travail, passe):
         shutil.rmtree(st.parent)  # passe interrompue : on la refait
     print("executer : " + " ".join(args), flush=True)
     return subprocess.run(args).returncode
+
+
+def config_loi(m, travail):
+    """Loi de la simulation : simulation.toml (jeu), simulation-<variante>.toml, et pour une résolution (`--resolution`)
+    <préfixe>.toml, copie de la précédente au premier usage, que `caler` recale séparément (le calage dépend du maillage)."""
+    base = config_variante(m, travail) if m.get("_variante") else config_simulation(m, travail)
+    if m.get("_resolution") is None:
+        return base
+    p = dossier_jeu(m, travail) / f"{prefixe(m)}.toml"
+    if not p.is_file():
+        shutil.copy(base, p)
+    return p
+
+
+def fichier_cale(m, travail):
+    """Témoin du calage : cale.ok (loi du jeu), cale-<préfixe sans « simulation- »>.ok (variante, résolution)."""
+    pre = prefixe(m)
+    return dossier_jeu(m, travail) / ("cale.ok" if pre == "simulation" else f"cale-{pre.removeprefix('simulation-')}.ok")
 
 
 def lire_loi(path):
@@ -537,13 +555,13 @@ def caler(m, travail, passe, tolerance=0.05):
     tsv = d / f"{pre}_p{passe}.tsv"
     lignes = list(csv.DictReader(open(tsv), delimiter="\t"))
     ecart = max(abs(float(r["rapport_aire"]) - 1.0) for r in lignes)
-    ok = d / ("cale.ok" if pre == "simulation" else f"cale-{m['_variante']['nom']}.ok")
+    ok = fichier_cale(m, travail)
     if ecart < tolerance:
         ok.write_text(f"passe {passe} : écart d'aire maximal {ecart:.3f} < {tolerance}\n")
         print(f"caler : passe {passe}, écart d'aire maximal {ecart:.3f} : calé")
         return ecart
     ok.unlink(missing_ok=True)
-    conf = d / f"{pre}.toml"
+    conf = config_loi(m, travail)  # créée au besoin (passe 1 déjà faite par un essai à cette résolution)
     if (d / f"{pre}_p{passe}.toml").is_file():
         # déjà recalée après cette passe (calcul relancé) : ne pas recaler deux fois
         print(f"caler : passe {passe}, loi déjà recalée ({pre}_p{passe}.toml), inchangée")
