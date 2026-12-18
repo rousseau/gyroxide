@@ -40,8 +40,8 @@ def main():
     lab = lambda a: b / f"derivatives/medx-bounti/sub-{sub}/ses-{a}/anat/sub-{sub}_ses-{a}_desc-bounti_dseg.nii.gz"  # noqa: E731
     mail = b / f"derivatives/gyroxide/sub-{sub}/ses-{a0}/anat/sub-{sub}_ses-{a0}_hemi-L_desc-clean_tet.vtu"
     lignes = ["age\tt\tpas\tvoxels\t" + "\t".join(f"{k}_{x}" for k in ("sim", "id", "demons")
-                                                    for x in ("ncc", ncc_l := "nccloc", "im", "dice_ctx", "dice_sb", "dice_lcs"))
-              + "\tdemons_jac_min"]
+                                                    for x in ("ncc", "nccloc", "im", "imn", "dice_ctx", "dice_sb", "dice_lcs"))
+              + "\tsim_jac_neg_pct\tsim_dep_mm\tdemons_jac_min\tdemons_jac_neg_pct\tdemons_dep_mm"]
     for a in m["temps"]["ages"][1:]:
         t = bench.temps_normalise(m, a)
         n = min(pas, key=lambda p: abs(p * meta["dt"] - t))
@@ -54,10 +54,12 @@ def main():
         val = []
         for k in ("simulation", "identite", "demons"):
             x = r[k]
-            val += [x["ncc"], x["ncc_locale"], x["information_mutuelle"], x["dice"]["cortex"], x["dice"]["substance_blanche"],
-                    x["dice"]["lcs"]]
+            val += [x["ncc"], x["ncc_locale"], x["information_mutuelle"], x["im_normalisee"], x["dice"]["cortex"],
+                    x["dice"]["substance_blanche"], x["dice"]["lcs"]]
+        sc, dj = r["simulation_champ"], r["demons"]["jacobien"]
         lignes.append(f"{a}\t{t:.4f}\t{n}\t{r['masque_voxels']}\t" + "\t".join(f"{v:.4f}" for v in val)
-                      + f"\t{r['demons']['jacobien']['min']:.3f}")
+                      + f"\t{sc['jacobiens_negatifs_pct']:.3f}\t{sc['deplacement_moyen_mm']:.3f}\t{dj['min']:.3f}"
+                      + f"\t{dj['negatifs_pct']:.3f}\t{dj['deplacement_moyen_mm']:.3f}")
         print(lignes[-1], flush=True)
     (d / f"champ_image-{bench.label_passe(m, passe)}.tsv").write_text("\n".join(lignes) + "\n")
 
