@@ -17,7 +17,8 @@ VA=()
 OK=cale.ok
 if [ -n "$V" ]; then VA=(--variante "$V"); N_V=${V//./}; OK="cale-${N_V//-/a}.ok"; fi
 if [ -n "${RESOLUTION:-}" ]; then
-    VA+=(--resolution "$RESOLUTION"); R_=${RESOLUTION//./}
+    # même écriture que bench.py (str(float) sans le point : 0.20 -> 02, 0.35 -> 035)
+    VA+=(--resolution "$RESOLUTION"); R_=$(python3 -c "import sys; print(str(float(sys.argv[1])).replace('.', ''))" "$RESOLUTION")
     if [ -n "$V" ]; then OK="cale-${N_V//-/a}-r$R_.ok"; else OK="cale-r$R_.ok"; fi
 fi
 W=${OXIDE_BENCH:-$HOME/scratch/oxide-bench-jeux}
