@@ -32,7 +32,7 @@ Si la surface a les sommets de l'atlas (même nombre, mêmes triangles), les mé
 (écart rigide, corrélation de courbure) sont calculées ; sinon elles valent null et seules les grandeurs
 intrinsèques sont comparées à l'atlas.
 
-L'atlas : surfaces piales dHCP, $OXIDE_DHCP_ATLAS (défaut data/atlas_dhcp/) ; maillages de l'atlas
+L'atlas : surfaces piales dHCP, $OXIDE_DHCP_ATLAS (défaut data/atlas_dhcp/ s'il n'est pas vide, sinon ~/Exp/oxide/gyroxide/data/atlas_dhcp) ; maillages de l'atlas
 (masque du cortex, épaisseurs, tétraèdres) : data/meshes/ (--meshes-dir).
 """
 import argparse
@@ -62,7 +62,14 @@ WEEKS = range(21, 37)
 # ------------------------------------------------------------------ atlas et maillages
 
 def atlas_dir():
-    return Path(os.environ.get("OXIDE_DHCP_ATLAS", ROOT / "data/atlas_dhcp"))
+    """Surfaces de l'atlas dHCP : $OXIDE_DHCP_ATLAS, sinon data/atlas_dhcp du dépôt s'il n'est pas vide, sinon celui du clone
+    d'oxide (~/Exp/oxide/gyroxide/data/atlas_dhcp) : le worktree jetable de bin/lance n'a pas data/ (comme bench_calage.sh)."""
+    if os.environ.get("OXIDE_DHCP_ATLAS"):
+        return Path(os.environ["OXIDE_DHCP_ATLAS"])
+    local = ROOT / "data/atlas_dhcp"
+    if local.is_dir() and any(local.iterdir()):
+        return local
+    return Path.home() / "Exp/oxide/gyroxide/data/atlas_dhcp"
 
 
 def read_gii(path):

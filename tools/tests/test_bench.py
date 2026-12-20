@@ -215,6 +215,23 @@ class Calage(unittest.TestCase):
         self.assertEqual(args[args.index("--label") + 1], "completr025")
         self.assertTrue(args[args.index("--output-dir") + 1].endswith("crl/res-0.25"))
 
+    def test_atlas_dhcp_cascade(self):
+        """Atlas dHCP : $OXIDE_DHCP_ATLAS, puis data/atlas_dhcp du dépôt s'il n'est pas vide, puis le clone d'oxide (worktree
+        jetable de bin/lance, sans data/)."""
+        import os
+        import tempfile
+        from unittest import mock
+        import scorecard
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(scorecard, "ROOT", Path(d)), \
+                mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("OXIDE_DHCP_ATLAS", None)
+            (Path(d) / "data/atlas_dhcp").mkdir(parents=True)
+            self.assertEqual(scorecard.atlas_dir(), Path.home() / "Exp/oxide/gyroxide/data/atlas_dhcp")
+            (Path(d) / "data/atlas_dhcp/x.gii").write_text("")
+            self.assertEqual(scorecard.atlas_dir(), Path(d) / "data/atlas_dhcp")
+            os.environ["OXIDE_DHCP_ATLAS"] = "/ailleurs"
+            self.assertEqual(scorecard.atlas_dir(), Path("/ailleurs"))
+
     def test_calage_resolution(self):
         """Calage à une résolution (E133, 18 décembre) : loi propre (copie de la loi du jeu ou de la variante), témoin propre."""
         import tempfile
