@@ -30,6 +30,8 @@ def main():
         m["_variante"] = {"nom": v.replace(".", "").replace("-", "a"), "facteur_h": float(f[0])}
         if len(f) > 1:
             m["_variante"]["facteur_h_fin"] = float(f[1])
+    if "--resolution" in args:
+        m["_resolution"] = float(args[args.index("--resolution") + 1])  # run et maillage de cette résolution (res-<e>)
     passe = int(args[args.index("--passe") + 1]) if "--passe" in args else 1
     W = Path(bench.os.environ.get("OXIDE_BENCH", Path.home() / "scratch/oxide-bench-jeux"))
     d, sub = bench.dossier_jeu(m, W), bench.participant(m)
@@ -40,7 +42,8 @@ def main():
     b = d / "bids"
     img = lambda a: b / f"sub-{sub}/ses-{a}/anat/sub-{sub}_ses-{a}_T2w.nii.gz"  # noqa: E731
     lab = lambda a: b / f"derivatives/medx-bounti/sub-{sub}/ses-{a}/anat/sub-{sub}_ses-{a}_desc-bounti_dseg.nii.gz"  # noqa: E731
-    mail = b / f"derivatives/gyroxide/sub-{sub}/ses-{a0}/anat/sub-{sub}_ses-{a0}_hemi-L_desc-clean_tet.vtu"
+    racine = bench.racine_resolution(m, W) or b  # maillage de la résolution (res-<e>), images et labels dans bids
+    mail = racine / f"derivatives/gyroxide/sub-{sub}/ses-{a0}/anat/sub-{sub}_ses-{a0}_hemi-L_desc-clean_tet.vtu"
     lignes = ["age\tt\tpas\tvoxels\t" + "\t".join(f"{k}_{x}" for k in ("sim", "id", "demons")
                                                     for x in ("ncc", "nccloc", "im", "imn", "dice_ctx", "dice_sb", "dice_lcs"))
               + "\tsim_jac_neg_pct\tsim_dep_mm\tdemons_jac_min\tdemons_jac_neg_pct\tdemons_dep_mm"]
