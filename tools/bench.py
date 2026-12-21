@@ -693,6 +693,13 @@ def epaisseur_atlas(m, travail, age):
     return float(x.mean())
 
 
+def blanche_de(piale, pl):
+    """Surface blanche (sommets, faces) à côté d'une piale (même nom, `_white` au lieu de `_pial` : surfx pour l'atlas,
+    blanche simulée d'E144 pour la simulation), ou None."""
+    w = Path(piale).with_name(Path(piale).name.replace("_pial.surf.gii", "_white.surf.gii"))
+    return pl.lire_gii(w) if w != Path(piale) and w.is_file() else None
+
+
 def mesure_plissement(m, travail, passe=1):
     """Mesures de plissement uniformes (tools/plissement.py, E143) des surfaces piales de l'atlas à chaque âge et, s'il y en
     a une, de la simulation de la passe (sortie au temps normalisé le plus proche de chaque âge) : mesures/plissement.tsv,
@@ -711,14 +718,14 @@ def mesure_plissement(m, travail, passe=1):
         p = piale_mesuree(m, travail, a)
         fichier = str(p.relative_to(d)) if p.is_relative_to(d) else str(p)
         deja = [r for r in anciennes if r["source"] == "atlas" and r["fichier"] == fichier
-                and r.get("reechantillonnage") == methode]
+                and r.get("reechantillonnage") == methode and "epaisseur_surfx_mm" in r]
         if deja:
             lignes.append(deja[0])
         elif p.is_file():
             v, f = pl.lire_gii(p)
             lignes.append(pl.ligne(jeu, a, round(temps_normalise(m, a), 4), "atlas", "", fichier,
-                                   pl.mesures(v, f, epaisseur=epaisseur_atlas(m, travail, a), surfx=exe,
-                                             remesh=gx)))
+                                   pl.mesures(v, f, blanche=blanche_de(p, pl), epaisseur=epaisseur_atlas(m, travail, a),
+                                              surfx=exe, remesh=gx)))
     variante = ""
     seq = run_dir(m, travail, passe) / "sequence.tsv" if m.get("simulation", {}).get("label") else None
     if seq is not None and seq.is_file():
@@ -733,7 +740,7 @@ def mesure_plissement(m, travail, passe=1):
                 continue
             v, f = pl.lire_gii(p)
             lignes.append(pl.ligne(jeu, a, round(t, 4), "simulation", variante, str(p.relative_to(d)),
-                                   pl.mesures(v, f, surfx=exe, remesh=gx)))
+                                   pl.mesures(v, f, blanche=blanche_de(p, pl), surfx=exe, remesh=gx)))
     gardees = [r for r in anciennes if r["source"] == "simulation" and r["variante"] != variante]
     tout = pl.completer_a0([r for r in lignes if r["source"] == "atlas"]) + pl.completer_a0(gardees)
     tout += pl.completer_a0([r for r in lignes if r["source"] == "simulation"])
@@ -858,7 +865,7 @@ def report(m, travail, envoi=False):
 
 
 PLISSEMENT = ["aire_mm2", "rapport_aire_a0", "gi", "indice_av", "prof_p95_p5_mm", "part_aire_sillon", "bande_1_2",
-              "bande_2_4", "bande_4_8", "bande_8_16", "H_et", "K_et"]
+              "bande_2_4", "bande_4_8", "bande_8_16", "H_et", "K_et", "epaisseur_moy_mm"]
 
 
 def rapport_plissement(m, d):

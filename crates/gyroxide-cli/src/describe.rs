@@ -222,6 +222,15 @@ fn command_run(clap: &Command) -> Value {
     );
     surfaces["expand"] = expand_hemi(false);
     surfaces["series"] = json!({ "placeholder": "step", "index_output": "sequence" });
+    // White surface (E144) next to each pial surface: absent when the cortical thickness is undefined.
+    let mut whites = in_run(
+        "white_surfaces",
+        "surface",
+        &format!("sub-{{sub}}[_ses-{{ses}}]{}", contrat::BLANCHE_SIMULEE),
+    );
+    whites["required"] = json!(false);
+    whites["expand"] = expand_hemi(false);
+    whites["series"] = json!({ "placeholder": "step", "index_output": "sequence" });
     json!({
         "id": "run",
         "argv": ["run"],
@@ -258,6 +267,7 @@ fn command_run(clap: &Command) -> Value {
                 in_run("status", "metadata", contrat::FICHIER_STATUS),
                 in_run("sequence", "table", contrat::FICHIER_SEQUENCE),
                 surfaces,
+                whites,
             ],
         }],
         "parameters": parameters(clap),
@@ -420,6 +430,10 @@ mod tests {
         assert_eq!(
             gyroxide_io::surface_name("sub-01_ses-2", 'R', 20),
             "sub-01_ses-2_hemi-R_desc-sim_step-0000020_pial.surf.gii"
+        );
+        assert_eq!(
+            gyroxide_io::white_surface_name("sub-01", 'L', 0),
+            "sub-01_hemi-L_desc-sim_step-0000000_white.surf.gii"
         );
         assert_eq!(
             contrat::suffixe_surface_simulee('R', 20),
