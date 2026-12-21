@@ -430,6 +430,8 @@ def label_passe(m, passe):
         lab = lab + m["_variante"]["nom"]
     if m.get("_resolution") is not None:
         lab = lab + "r" + str(m["_resolution"]).replace(".", "")
+    if m.get("_kinv") is not None:
+        lab = lab + "k" + str(m["_kinv"]).replace(".", "")
     if m.get("_trace"):
         lab = lab + "tr"
     return lab if passe <= 1 else f"{lab}p{passe}"
@@ -518,11 +520,23 @@ def config_loi(m, travail):
     """Loi de la simulation : simulation.toml (jeu), simulation-<variante>.toml, et pour une résolution (`--resolution`)
     <préfixe>.toml, copie de la précédente au premier usage, que `caler` recale séparément (le calage dépend du maillage)."""
     base = config_variante(m, travail) if m.get("_variante") else config_simulation(m, travail)
-    if m.get("_resolution") is None:
+    kinv = m.get("_kinv")
+    if m.get("_resolution") is not None:
+        mk = {k: v for k, v in m.items() if k != "_kinv"}
+        p = dossier_jeu(m, travail) / f"{prefixe(mk)}.toml"
+        if not p.is_file():
+            shutil.copy(base, p)
+        base = p
+    if kinv is None:
         return base
+    # essai de k_inverted : copie de la loi courante (calée), seule la pénalité d'inversion change
     p = dossier_jeu(m, travail) / f"{prefixe(m)}.toml"
     if not p.is_file():
-        shutil.copy(base, p)
+        texte = base.read_text()
+        texte, n = re.subn(r"(?m)^k_inverted\s*=.*$", f"k_inverted = {kinv}  # essai E142", texte)
+        if n == 0:
+            texte = texte.replace("[material]\n", f"[material]\nk_inverted = {kinv}  # essai E142\n", 1)
+        p.write_text(texte)
     return p
 
 
@@ -543,6 +557,8 @@ def prefixe(m):
     pre = f"simulation-{m['_variante']['nom']}" if m.get("_variante") else "simulation"
     if m.get("_resolution") is not None:
         pre += "-r" + str(m["_resolution"]).replace(".", "")
+    if m.get("_kinv") is not None:
+        pre += "-k" + str(m["_kinv"]).replace(".", "")
     return pre
 
 
@@ -771,6 +787,8 @@ def main(argv=None):
                     "run <label>h15[p<n>], simulation-h15.toml et _p<n>.tsv ; calage possible (cale-h15.ok)")
     ap.add_argument("--trace-every", type=int, help="écrit les positions de tous les nœuds tous les n pas (run <label>tr) : "
                     "champ de déformation comparé à l'image (tools/champ_image.py, E147)")
+    ap.add_argument("--kinv", type=float, help="essai de la pénalité d'inversion k_inverted (E142, 21 décembre) : loi courante "
+                    "(de la résolution ou de la variante) avec [material] k_inverted remplacé ; fichiers <préfixe>-k<k>, run <label>k<k>")
     ap.add_argument("--resolution", type=float, help="sensibilité au maillage : arêtes surfx de l'âge de départ en mm "
                     "(sorties sous <jeu>/res-<e>, run <label>r<e>) ; loi courante (ou de la variante)")
     ap.add_argument("--passe", type=int, default=1, help="passe de calage (executer, measure, caler ; run-<label>p<n>)")
@@ -781,6 +799,8 @@ def main(argv=None):
         for m in ms:
             if args.resolution is not None:
                 m["_resolution"] = args.resolution
+            if args.kinv is not None:
+                m["_kinv"] = args.kinv
             if args.trace_every:
                 m["_trace"] = args.trace_every
         if args.variante:

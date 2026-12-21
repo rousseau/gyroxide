@@ -248,6 +248,21 @@ class Calage(unittest.TestCase):
             del m["_resolution"]
             self.assertEqual(bench.fichier_cale(m, d).name, "cale-h175a10.ok")
 
+    def test_kinv(self):
+        """Essai de k_inverted (E142) : copie de la loi de la résolution, seule la pénalité change ; fichiers et run propres."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            m, j = self._jeu(d, [1.0] * 6)
+            (j / "simulation.toml").write_text("[material]\nk_inverted = 0.0\n\n" + (j / "simulation.toml").read_text())
+            m["_resolution"] = 0.35
+            m["_kinv"] = 0.5
+            p = bench.config_loi(m, d)
+            self.assertEqual(p.name, "simulation-r035-k05.toml")
+            self.assertIn("k_inverted = 0.5", p.read_text())
+            self.assertIn("k_inverted = 0.0", (j / "simulation-r035.toml").read_text())
+            self.assertEqual(bench.lire_loi(p), bench.lire_loi(j / "simulation-r035.toml"))
+            self.assertTrue(bench.label_passe(m, 1).endswith("r035k05"))
+
     def test_variante_h_variable(self):
         import tempfile
         with tempfile.TemporaryDirectory() as d:
