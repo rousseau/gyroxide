@@ -1,10 +1,13 @@
 """Tests de tools/bench.py (benchmark de gyroxide, E130) : manifestes du dépôt valides, refus des manifestes incohérents,
 temps normalisé (dHCP : t = (SG - 21) / 15 de la chaîne), table de labels vers BOUNTI-19 avec partage par le plan médian,
-provenance (SHA-256), rapport TSV, commandes (la simulation passe par bin/lance). Aucune donnée, rien sur Garage.
+provenance (SHA-256), rapport TSV, commandes (la simulation passe par bin/lance), jeu à sujets en source locale (cohorte
+E140). Aucune donnée, rien sur Garage.
 
     python3 -m unittest discover -s tools/tests -v
 """
+import contextlib
 import copy
+import io
 import json
 import sys
 import tempfile
@@ -100,6 +103,58 @@ class Crl(unittest.TestCase):
         self.assertIn("cargo run --release -p gyroxide-cli -- run --bids /tmp/t/crl/bids --participant crl --session 21",
                       c["simulate"][0])
         self.assertTrue(c["mesh"][1].startswith("gyroxide clean /tmp/t/crl/bids/derivatives/gyroxide/sub-crl/ses-21"))
+
+
+class Cohorte(unittest.TestCase):
+    """Jeu à sujets lu dans une source locale (cohorte E140, E146) : participants et séances sans Garage, âges en jours,
+    segmentation seule (pas de T2w), surface de contrôle propre à chaque séance."""
+
+    def source(self, t, ages=(165.0, 230.0, 297.0)):
+        import nibabel as nib
+        src = Path(t) / "source"
+        (src / "sub-s1").mkdir(parents=True)
+        (src / "participants.tsv").write_text("participant_id\nsub-s1\nsub-s2\n")
+        (src / "sub-s1" / "sub-s1_sessions.tsv").write_text(
+            "session_id\tage_jours\n" + "".join(f"ses-{k}\t{a}\n" for k, a in zip((10, 20, 30), ages)))
+        for k in (10, 20, 30):
+            anat = src / "derivatives" / "medx-bounti" / "sub-s1" / f"ses-{k}" / "anat"
+            anat.mkdir(parents=True)
+            lab = np.zeros((8, 8, 8), np.int16)
+            lab[2:6, 2:6, 2:6] = 5
+            lab[3:5, 3:5, 3:5] = 19
+            nib.save(nib.Nifti1Image(lab, np.eye(4)), anat / f"sub-s1_ses-{k}_desc-bounti_dseg.nii.gz")
+        return src
+
+    def manifeste(self, src):
+        import os
+        os.environ["COHORTE_E140"] = str(src)
+        return bench.lire(ROOT / "benchmarks/cohorte-e140.toml")
+
+    def test_participant_seances_bids_sans_t2w(self):
+        import nibabel as nib
+        with tempfile.TemporaryDirectory() as t:
+            m = bench.choisir_participant(self.manifeste(self.source(t)), "s1")
+            self.assertEqual(m["temps"]["ages"], [165, 230, 297])
+            self.assertEqual(m["jeu"]["nom"], "cohorte-e140-s1")
+            self.assertAlmostEqual(bench.temps_normalise(m, 230), 65 / 132)
+            self.assertEqual(bench.source_locale(m, t), Path(t) / "source")
+            with contextlib.redirect_stdout(io.StringIO()):
+                bench.bids(m, t)
+            d = bench.dossier_jeu(m, t) / "bids"
+            sub = bench.participant(m)
+            seg = d / "derivatives" / "medx-bounti" / f"sub-{sub}" / "ses-230" / "anat" / f"sub-{sub}_ses-230_desc-bounti_dseg.nii.gz"
+            self.assertEqual(sorted(np.unique(np.asarray(nib.load(seg).dataobj))), [0, 5, 19])  # identité BOUNTI-19
+            self.assertEqual(list((d / f"sub-{sub}" / "ses-230" / "anat").iterdir()), [])  # pas de T2w
+            ctl = bench.motif(m["surfaces"]["controle"], 297, cote="L", **bench.contexte(m, 297))
+            self.assertEqual(ctl, "controle/sub-s1/ses-30/anat/sub-s1_ses-30_hemi-L_midthickness.surf.gii")
+
+    def test_deux_seances_au_meme_age(self):
+        with tempfile.TemporaryDirectory() as t:
+            m = self.manifeste(self.source(t, ages=(200.2, 199.9, 297.0)))
+            with self.assertRaises(SystemExit):
+                bench.choisir_participant(m, "s1")
+            with self.assertRaises(SystemExit):
+                bench.choisir_participant(self.manifeste(self.source(Path(t) / "b")), "absent")
 
 
 class LoiAire(unittest.TestCase):

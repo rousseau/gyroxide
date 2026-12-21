@@ -443,6 +443,28 @@ La couche corticale du modèle est 3,4 fois plus épaisse que le cortex de l'atl
 la partie grossière du maillage (peu de sommets) et les régions minces (deux anses). Sur une boule (`--ball 24`), la blanche
 est une sphère de genre 0 et l'épaisseur mesurée vaut H (0,0837 pour H = 0,084).
 
+## Cohorte longitudinale E140 (E146)
+
+`benchmarks/cohorte-e140.toml` : jeu à sujets humains (CRL2025 en fœtal ; dHCP du fœtal au néonatal), un sujet par passage
+(`--participant`), comme Babofet. Aucune donnée ni aucun identifiant dans ce dépôt : la source est une copie locale préparée
+sur la machine (`donnees.local = "$COHORTE_E140"` : participants.tsv, sub-<id>_sessions.tsv, liens vers les segmentations),
+écrite par un script privé ; les données sous accord dHCP ne passent jamais par Garage, seulement les tableaux de mesures et
+de bilan qualité (`garage:bench-gyroxide/cohorte-e140/`). Ce qu'il a fallu ajouter à `bench.py` :
+
+- source locale pour les participants et les séances (`choisir_participant` lit la copie locale si elle existe ; sans elle,
+  Garage comme avant) ; `--verifier` ne lit plus les participants ;
+- colonne d'âge au choix (`donnees.age_colonne`, défaut `gestational_age`) et refus de deux séances au même âge entier :
+  la cohorte compte en jours (SG ou PMA × 7), deux séances néonatales pouvant tomber la même semaine ; t va de la première
+  à la dernière séance du sujet ;
+- T2w facultatif (`[donnees.volumes] t2w`) : `surfx run` ne lit que la segmentation ;
+- surface de contrôle propre à la séance (`surfaces.controle` reçoit `{participant}` et `{session}`) : mi-épaisseur livrée
+  par le pipeline dHCP, contrôle seulement (controle.tsv et `ecart_surface_livree_*` du bilan qualité).
+
+Segmentations BOUNTI-19 de medoxide (`medx bounti`, jamais DrawEM), table [labels] identité. Pas de simulation dans le
+manifeste : elle attend la décision sur l'épaisseur H (E144 : couche du modèle 3,4 fois trop épaisse) et sur les éléments
+retournés. Essai en lecture (21 décembre, /tmp, un sujet dHCP à trois séances, surfaces déjà calculées) : measure, qc et
+report en 4 min 20 (contrôle : écart médian 0,35 à 0,53 mm à la mi-épaisseur livrée, rapport d'aire 0,92 à 1,08).
+
 ## Reste à faire
 
 - Mesures Toro : H et K sont dans `plissement.tsv` (E143) ; la seconde direction principale et les mesures multi-échelles
