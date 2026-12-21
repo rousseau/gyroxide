@@ -321,10 +321,56 @@ Essai en lecture (21 décembre 2026, PGX, copies dans /tmp des sorties de `~/scr
 | macaque ONPRC | 352 | 334 | 16 | 2 | éléments retournés en fin de run : 122 (`completr02tr`, arêtes de 0,2 mm), 4 (`completr03`) ; calage non atteint pour r025 et r03 (une passe) ; tétraèdres plats (res-0.2), 2,0 tétraèdres dans l'épaisseur (res-0.45) ; diagnostics du run `complet` du 15 décembre non retrouvés |
 | CRL | 889 | 875 | 1 | 13 | segmentation, surfaces, maillage et calage OK ; 20 à 145 éléments retournés à t ≈ 1 dans tous les runs dont le journal est retrouvé (dont 145 pour `completh175a10r035p2`, la loi calée à 0,35 mm) |
 
+## Mesures de plissement uniformes (E143)
+
+Une seule fonction de mesure (`tools/plissement.py`, `mesures`) pour les surfaces piales de l'atlas et pour les surfaces
+simulées, sans correspondance de sommets : l'étape `measure` écrit `mesures/plissement.tsv`, une ligne par (jeu, âge, t,
+source `atlas` | `simulation`, variante = label du run) ; les lignes de l'atlas déjà mesurées sont reprises, celles de la
+variante courante remplacées. `report` en tire `rapport_plissement.tsv` (simulation / atlas à chaque âge). `tools/fold_metrics.py`
+(runs de l'atlas dHCP à correspondance de sommets : placement des plis, épaisseur sommet à sommet) reste tel quel ; le
+benchmark n'utilise que `plissement.py`.
+
+**Rééchantillonnage commun.** Arête cible c = 0,01 · V^(1/3) (V : volume enfermé par la surface), la même règle des deux côtés :
+la surface est subdivisée par le schéma de Loop (lisse, sans facette plate) tant que son arête médiane dépasse c, deux fois au
+plus. Limite : la subdivision ne fait qu'affiner, par pas de 2 ; l'arête médiane finale va de c/2 à c (colonne
+`arete_mediane_mm`), et une surface déjà plus fine que c n'est pas décimée. Le remaillage isotrope de surfoxide
+(`surfoxide-remesh::remesh`, qui donnerait une densité exacte) boucle sans fin sur une partie des piales du benchmark (ONPRC
+G97, G110 et G122, cibles de 0,27 à 0,5 mm ; révision épinglée dc02bf7, fonction inchangée depuis) : à reprendre quand il sera
+corrigé.
+
+| colonne | mesure |
+|---|---|
+| `aire_mm2`, `volume_mm3`, `gi`, `indice_av` | aire, volume enfermé, GI = aire / aire de l'enveloppe convexe, A / V^(2/3) : sur la surface d'origine (exacts ; la subdivision de Loop retire environ 6 % d'aire à la piale ONPRC G122) |
+| `rapport_aire_a0` | A / A du premier âge de la même source et variante |
+| `prof_p95_p5_mm`, `part_aire_sillon` | profondeur DPF* de `surfx depth` (même algorithme pour l'atlas et la simulation), en mm : −DPF* · L, L = V_enveloppe^(1/3), positive dans les sillons ; p95 − p5 ; part de l'aire en sillon (profondeur > 0). Vides sans surfx |
+| `bande_1_2` … `bande_8_16` | puissance de la courbure moyenne par bandes de 1–2, 2–4, 4–8, 8–16 mm (filtre de chaleur, `fold_standard.py`) |
+| `H_*`, `K_*` | courbures moyenne (laplacien cotangent, > 0 sur les crêtes) et gaussienne (défaut angulaire), à la façon de Toro : moyenne, écart-type, 5e, 50e, 95e centiles pondérés par l'aire (mm⁻¹, mm⁻²) |
+| `epaisseur_moy_mm` | épaisseur moyenne de surfx (cortex) pour l'atlas ; vide pour la simulation tant qu'elle n'écrit pas de surface blanche (E144) |
+
+Tests (`tools/tests/test_plissement.py`) : sphère (GI = 1, A / V^(2/3) = (36π)^(1/3), H = 1/R, K = 1/R², bandes nulles),
+changement d'échelle, ellipsoïde (Gauss-Bonnet : ∫K dA = 4π), sphère plissée (GI, écart-type de H, selles K < 0, bandes),
+subdivision de Loop (Euler), tableau et rapport sur un petit jeu. Coût : environ 30 s par surface (100 000 à 300 000 sommets
+après subdivision), surtout le filtre de chaleur ; 7 minutes pour les 14 surfaces d'ONPRC.
+
+Essai en lecture sur une copie d'ONPRC (run `complet`, première passe, loi non calée : l'aire finale n'est que la moitié de
+celle de l'atlas), rapports simulation / atlas :
+
+| JG | 97 | 110 | 122 | 135 | 147 | 155 |
+|---|---|---|---|---|---|---|
+| aire | 0,77 | 0,66 | 0,60 | 0,56 | 0,52 | 0,51 |
+| GI | 0,97 | 0,95 | 0,88 | 0,85 | 0,82 | 0,85 |
+| A / V^(2/3) | 0,97 | 0,96 | 0,94 | 0,94 | 0,92 | 0,96 |
+| profondeur p95 − p5 (DPF*) | 0,81 | 0,77 | 0,77 | 0,76 | 0,76 | 0,77 |
+| bande 1–2 mm | 0,98 | 1,36 | 1,62 | 1,74 | 1,75 | 2,04 |
+| bande 8–16 mm | 0,74 | 0,51 | 0,81 | 0,50 | 0,37 | 0,38 |
+| écart-type de K | 0,71 | 0,68 | 0,36 | 0,30 | 0,23 | 0,26 |
+
+Le cerveau simulé est trop petit et trop peu plissé aux grandes échelles, mais trop riche en plis fins (bande 1–2 mm jusqu'à
+2 fois celle de l'atlas) : ce que l'aire et le GI seuls ne montrent pas.
+
 ## Reste à faire
 
-- Mesures Toro (courbure moyenne H, gaussienne K, seconde direction principale ; E126/E127, autre fil) : à brancher dans
-  `measure` quand elles seront dans `gyroxide eval`.
-- Mesure d'une simulation (et non plus de la seule ligne de référence) à chaque âge du jeu : la scorecard sait déjà évaluer un run
-  contre l'atlas dHCP ; à généraliser à une cible quelconque (surfaces du jeu, en mm, avec ou sans correspondance de sommets).
+- Mesures Toro : H et K sont dans `plissement.tsv` (E143) ; la seconde direction principale et les mesures multi-échelles
+  d'E126/E127 (autre fil) restent à brancher.
+- Rééchantillonnage à densité exacte quand `surfoxide-remesh` ne bouclera plus (voir E143 ci-dessus).
 - Triangulation commune entre âges pour les jeux sans correspondance (macaque : sphères ico5/ico6 et aMSM d'ONPRC).

@@ -1,0 +1,267 @@
+#!/usr/bin/env python3
+"""Mesures de plissement uniformes (E143) : une seule fonction, appliquée à l'identique aux surfaces piales de l'atlas et
+aux surfaces simulées, sans correspondance de sommets.
+
+    python3 tools/plissement.py <surface.surf.gii> [...]     # mesures de quelques surfaces, en mm
+
+1. Rééchantillonnage commun : longueur d'arête cible c = REL x V^(1/3) (V : volume enfermé par la surface, REL = 0,01),
+   même règle pour l'atlas et la simulation ; la surface est subdivisée (schéma de Loop, lisse, sans facette plate) tant
+   que son arête médiane dépasse c, deux fois au plus : arête médiane finale entre c / 2 et c (une surface déjà plus fine
+   reste telle quelle ; une surface plus de 4 fois trop grossière reste au-dessus de c, colonne arete_mediane_mm).
+   Le remaillage isotrope de surfoxide (surfoxide-remesh) aurait donné une densité exacte, mais il boucle sans fin sur une
+   partie des piales du benchmark (révision dc02bf7, 21 décembre 2026) : à reprendre quand il sera corrigé.
+2. Mesures (`mesures`) :
+   - sur la surface d'origine (grandeurs exactes, que la subdivision de Loop, lissante, réduirait : -6 % d'aire sur la piale
+     du macaque à G122) : aire, volume enfermé, indice de gyrification GI = aire / aire de l'enveloppe convexe, indice
+     A / V^(2/3) ;
+     rapport_aire_a0 = A / A(premier âge de la même source), rempli par `completer_a0` ;
+   - sur la surface rééchantillonnée :
+     - profondeur sulcale DPF* de surfx (`surfx depth`, Dieudonné et al. ; même algorithme que les surfaces de l'atlas) :
+       profondeur en mm = -DPF* x L (L = V_enveloppe^(1/3), positive dans les sillons) ; profondeur p95 - p5 ; part de l'aire
+       en sillon (profondeur > 0) ; colonnes vides sans surfx ;
+     - puissance de courbure moyenne par bandes 1-2, 2-4, 4-8, 8-16 mm (filtre de chaleur, tools/fold_standard.py) ;
+     - courbures moyenne H (laplacien cotangent) et gaussienne K (défaut angulaire), à la façon de Toro : moyenne, écart-type,
+       5e, 50e et 95e centiles pondérés par l'aire (mm^-1, mm^-2 ; H > 0 sur les crêtes ; sphère de rayon R : 1/R, 1/R²) ;
+     - épaisseur moyenne seulement si une surface blanche existe (épaisseur de surfx pour l'atlas ; vide pour la simulation
+       tant qu'E144 n'écrit pas sa blanche).
+3. mesures/plissement.tsv (tools/bench.py, étape measure) : une ligne par (jeu, age, t, source atlas|simulation, variante).
+"""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import numpy as np
+import scipy.sparse as sp
+from scipy.spatial import ConvexHull
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+
+REL = 0.01  # longueur d'arête cible / V^(1/3)
+BANDES = ["1_2", "2_4", "4_8", "8_16"]
+QUANTILES = [5, 50, 95]
+COLONNES = (["jeu", "age", "t", "source", "variante", "fichier", "arete_cible_mm", "arete_mediane_mm", "sommets",
+             "aire_mm2", "rapport_aire_a0", "volume_mm3", "gi", "indice_av", "prof_p95_p5_mm", "part_aire_sillon"]
+            + [f"bande_{b}" for b in BANDES]
+            + [f"{c}_{s}" for c in ("H", "K") for s in ["moy", "et"] + [f"p{q}" for q in QUANTILES]]
+            + ["epaisseur_moy_mm"])
+
+
+# --- géométrie --------------------------------------------------------------------------------------------------------
+def lire_gii(path):
+    import nibabel as nib
+    g = nib.load(str(path))
+    return g.darrays[0].data.astype(float), g.darrays[1].data.astype(np.int64)
+
+
+def ecrire_gii(path, v, f):
+    import nibabel as nib
+    g = nib.gifti.GiftiImage(darrays=[nib.gifti.GiftiDataArray(v.astype(np.float32), intent="NIFTI_INTENT_POINTSET"),
+                                      nib.gifti.GiftiDataArray(f.astype(np.int32), intent="NIFTI_INTENT_TRIANGLE")])
+    nib.save(g, str(path))
+
+
+def volume_signe(v, f):
+    a, b, c = v[f[:, 0]], v[f[:, 1]], v[f[:, 2]]
+    return float(np.einsum("ij,ij->i", a, np.cross(b, c)).sum() / 6.0)
+
+
+def aires_faces(v, f):
+    return 0.5 * np.linalg.norm(np.cross(v[f[:, 1]] - v[f[:, 0]], v[f[:, 2]] - v[f[:, 0]]), axis=1)
+
+
+def aretes(f):
+    e = np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), axis=1)
+    return np.unique(e, axis=0)
+
+
+def arete_mediane(v, f):
+    e = aretes(f)
+    return float(np.median(np.linalg.norm(v[e[:, 0]] - v[e[:, 1]], axis=1)))
+
+
+def loop(v, f):
+    """Une subdivision de Loop d'une surface fermée (1 face -> 4) : sommets d'arête 3/8 (a + b) + 1/8 (c + d), anciens
+    sommets (1 - n β) v + β Σ voisins, β de Warren (3/16 si n = 3, sinon 3 / (8 n))."""
+    n = len(v)
+    he = np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]])      # demi-arêtes (i -> j)
+    opp = np.concatenate([f[:, 2], f[:, 0], f[:, 1]])                      # sommet opposé
+    cle = np.minimum(he[:, 0], he[:, 1]) * n + np.maximum(he[:, 0], he[:, 1])
+    uniq, inv = np.unique(cle, return_inverse=True)
+    ne = len(uniq)
+    a, b = uniq // n, uniq % n
+    somme_opp = np.zeros((ne, 3))
+    np.add.at(somme_opp, inv, v[opp])
+    cnt = np.bincount(inv, minlength=ne)
+    if (cnt != 2).any():
+        raise ValueError("subdivision de Loop : surface non fermée ou non variété")
+    ve = 3 / 8 * (v[a] + v[b]) + 1 / 8 * somme_opp
+    adj = sp.coo_matrix((np.ones(2 * ne), (np.r_[a, b], np.r_[b, a])), shape=(n, n)).tocsr()
+    val = np.asarray(adj.sum(1)).ravel()
+    beta = np.where(val == 3, 3 / 16, 3 / (8 * np.maximum(val, 1)))
+    vo = (1 - val * beta)[:, None] * v + beta[:, None] * (adj @ v)
+    m = n + inv.reshape(3, -1).T                                          # sommets d'arête de (01, 12, 20)
+    m01, m12, m20 = m[:, 0], m[:, 1], m[:, 2]
+    f2 = np.concatenate([np.c_[f[:, 0], m01, m20], np.c_[m01, f[:, 1], m12], np.c_[m20, m12, f[:, 2]], np.c_[m01, m12, m20]])
+    return np.vstack([vo, ve]), f2
+
+
+def reechantillonner(v, f, cible, max_niveaux=2):
+    """Subdivisions de Loop tant que l'arête médiane dépasse `cible` ; rend (v, f, arête médiane)."""
+    med = arete_mediane(v, f)
+    for _ in range(max_niveaux):
+        if med <= cible:
+            break
+        v, f = loop(v, f)
+        med = arete_mediane(v, f)
+    return v, f, med
+
+
+def courbures(v, f):
+    """Courbure moyenne H (laplacien cotangent, H > 0 sur les crêtes) et gaussienne K (défaut angulaire) par sommet,
+    aire de Voronoï barycentrique ; rend (H, K, aires des sommets)."""
+    from lobar_basis import cotan_laplacian
+    lap, mass = cotan_laplacian(v, f)
+    m = mass.diagonal()
+    fn = np.cross(v[f[:, 1]] - v[f[:, 0]], v[f[:, 2]] - v[f[:, 0]])
+    if volume_signe(v, f) < 0:
+        fn = -fn
+    vn = np.zeros_like(v)
+    for k in range(3):
+        np.add.at(vn, f[:, k], fn)
+    vn /= np.linalg.norm(vn, axis=1, keepdims=True)
+    h = 0.5 * np.einsum("ij,ij->i", (lap @ v) / m[:, None], vn)
+    ang = np.zeros(len(v))
+    for k in range(3):
+        u = v[f[:, (k + 1) % 3]] - v[f[:, k]]
+        w = v[f[:, (k + 2) % 3]] - v[f[:, k]]
+        c = np.einsum("ij,ij->i", u, w) / (np.linalg.norm(u, axis=1) * np.linalg.norm(w, axis=1))
+        np.add.at(ang, f[:, k], np.arccos(np.clip(c, -1, 1)))
+    return h, (2 * np.pi - ang) / m, m
+
+
+def stats_ponderees(x, w):
+    o = np.argsort(x)
+    x, w = x[o], w[o]
+    c = (np.cumsum(w) - 0.5 * w) / w.sum()
+    moy = float(np.sum(w * x) / w.sum())
+    et = float(np.sqrt(np.sum(w * (x - moy) ** 2) / w.sum()))
+    return [moy, et] + [float(np.interp(q / 100, c, x)) for q in QUANTILES]
+
+
+def surfx_exe():
+    """surfx : $SURFX (défini mais absent : pas de surfx), sinon PATH, sinon le clone de la suite ; None s'il manque."""
+    if "SURFX" in os.environ:
+        return os.environ["SURFX"] if Path(os.environ["SURFX"]).is_file() else None
+    for c in (os.environ.get("SURFX"), shutil.which("surfx"), str(Path.home() / "Exp/oxide/surfoxide/target/release/surfx")):
+        if c and Path(c).is_file():
+            return c
+    return None
+
+
+def dpf_star(v, f, exe):
+    """DPF* de surfx (`surfx depth`, longueur L = enveloppe convexe) sur la surface (v, f) ; None sans surfx."""
+    if exe is None:
+        return None
+    import nibabel as nib
+    with tempfile.TemporaryDirectory() as t:
+        p = Path(t) / "s.surf.gii"
+        ecrire_gii(p, v, f)
+        r = subprocess.run([exe, "depth", str(p), "--out", str(Path(t) / "s")], capture_output=True, text=True)
+        if r.returncode:
+            print(f"plissement : surfx depth a échoué ({r.stderr.strip()[:200]})")
+            return None
+        return nib.load(str(Path(t) / "s_dpfstar.shape.gii")).darrays[0].data.astype(float)
+
+
+def mesures(v, f, *, epaisseur=None, surfx=None, rel=REL):
+    """Mesures de plissement d'une surface fermée (en mm) ; rend un dictionnaire des colonnes de COLONNES (sauf jeu, age,
+    t, source, variante, fichier, rapport_aire_a0)."""
+    from fold_standard import Surface
+    # aire, volume et GI : sur la surface d'origine (exacts, indépendants de la densité ; Loop lisse à l'échelle de l'arête)
+    vol = abs(volume_signe(v, f))
+    aire = float(aires_faces(v, f).sum())
+    out = {"aire_mm2": aire, "volume_mm3": vol, "gi": aire / ConvexHull(v).area, "indice_av": aire / vol ** (2 / 3)}
+    cible = rel * vol ** (1 / 3)
+    v, f, med = reechantillonner(v, f, cible)
+    hull = ConvexHull(v)
+    out.update(arete_cible_mm=cible, arete_mediane_mm=med, sommets=len(v))
+    h, k, m = courbures(v, f)
+    for nom, x in (("H", h), ("K", k)):
+        for s, val in zip(["moy", "et"] + [f"p{q}" for q in QUANTILES], stats_ponderees(x, m)):
+            out[f"{nom}_{s}"] = val
+    bandes = Surface(f, np.ones(len(v), bool)).metrics(v)["bands"]
+    for b, val in zip(BANDES, bandes[:4]):
+        out[f"bande_{b}"] = val
+    dpf = dpf_star(v, f, surfx)
+    if dpf is not None and len(dpf) == len(v):
+        prof = -dpf * hull.volume ** (1 / 3)
+        out["prof_p95_p5_mm"] = float(np.percentile(prof, 95) - np.percentile(prof, 5))
+        out["part_aire_sillon"] = float(m[prof > 0].sum() / m.sum())
+    else:
+        out["prof_p95_p5_mm"] = out["part_aire_sillon"] = None
+    out["epaisseur_moy_mm"] = epaisseur
+    return out
+
+
+# --- tableau ----------------------------------------------------------------------------------------------------------
+def ligne(jeu, age, t, source, variante, fichier, mes):
+    d = {"jeu": jeu, "age": age, "t": t, "source": source, "variante": variante, "fichier": fichier, "rapport_aire_a0": None}
+    d.update(mes)
+    return d
+
+
+def completer_a0(lignes):
+    """rapport_aire_a0 : aire / aire du premier âge de la même (source, variante)."""
+    a0 = {}
+    for r in sorted(lignes, key=lambda r: float(r["t"])):
+        k = (r["source"], r["variante"])
+        a0.setdefault(k, float(r["aire_mm2"]))
+        r["rapport_aire_a0"] = float(r["aire_mm2"]) / a0[k]
+    return lignes
+
+
+def fmt(x):
+    if x is None or x == "":
+        return ""
+    if isinstance(x, float):
+        return "" if not np.isfinite(x) else f"{x:.6g}"
+    return str(x)
+
+
+def ecrire(path, lignes):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w") as fh:
+        fh.write("\t".join(COLONNES) + "\n")
+        for r in lignes:
+            fh.write("\t".join(fmt(r.get(c)) for c in COLONNES) + "\n")
+
+
+def lire(path):
+    import csv
+    if not Path(path).is_file():
+        return []
+    with open(path, newline="") as fh:
+        return list(csv.DictReader(fh, delimiter="\t"))
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if not argv:
+        print(__doc__)
+        return 2
+    exe = surfx_exe()
+    lignes = []
+    for p in argv:
+        v, f = lire_gii(p)
+        lignes.append(ligne("", "", 0.0, "surface", "", p, mesures(v, f, surfx=exe)))
+    for r in lignes:
+        print("\n".join(f"{c}\t{fmt(r.get(c))}" for c in COLONNES if r.get(c) not in (None, "")))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
