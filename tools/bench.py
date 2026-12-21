@@ -135,16 +135,27 @@ def choisir_participant(m, pid=None):
     d = m["donnees"]
     if "participants" not in d:
         return m
+    loc = copie_locale(m)
+
     def lire_tsv(chemin):
-        t = subprocess.run(["rclone", "cat", f"{d['source']}/{chemin}"], capture_output=True, text=True, check=True).stdout
+        if loc is not None:  # source préparée sur la machine (cohorte : données sous accord jamais copiées sur Garage)
+            t = (loc / chemin).read_text()
+        else:
+            t = subprocess.run(["rclone", "cat", f"{d['source']}/{chemin}"], capture_output=True, text=True,
+                               check=True).stdout
         return list(csv.DictReader(t.splitlines(), delimiter="\t"))
     ids = [r["participant_id"].removeprefix("sub-") for r in lire_tsv(d["participants"])]
+    if not ids:
+        sys.exit(f"aucun participant dans {d['participants']} (source {loc or d['source']})")
     pid = pid or ids[0]
     if pid not in ids:
         sys.exit(f"participant {pid} absent de {d['participants']} ({len(ids)} participants)")
     seances = lire_tsv(d["seances"].format(participant=pid))
     m["_participant"] = pid
-    m["_seances"] = {int(round(float(r["gestational_age"]))): r["session_id"].removeprefix("ses-") for r in seances}
+    col = d.get("age_colonne", "gestational_age")
+    m["_seances"] = {int(round(float(r[col]))): r["session_id"].removeprefix("ses-") for r in seances}
+    if len(m["_seances"]) != len(seances):
+        sys.exit(f"participant {pid} : deux séances au même âge entier (colonne {col}) ; prendre une unité plus fine")
     m["temps"]["ages"] = sorted(m["_seances"])
     m["jeu"]["nom"] = f"{m['jeu']['nom']}-{pid}"
     if "inclure" in d:
@@ -228,14 +239,19 @@ def dossier_jeu(m, travail):
     return Path(travail) / m["jeu"]["nom"]
 
 
-def source_locale(m, travail):
+def copie_locale(m):
+    """Copie locale de la source (`donnees.local`, variables d'environnement développées), si elle existe ; sinon None."""
     loc = m["donnees"].get("local")
     if loc:
         p = Path(os.path.expandvars(loc)).expanduser()
         p = p if p.is_absolute() else ROOT / p
         if p.is_dir():
             return p
-    return dossier_jeu(m, travail) / "source"
+    return None
+
+
+def source_locale(m, travail):
+    return copie_locale(m) or dossier_jeu(m, travail) / "source"
 
 
 def commandes(m, travail, machine):
@@ -325,13 +341,16 @@ def bids(m, travail):
         anat.mkdir(parents=True, exist_ok=True)
         seg.mkdir(parents=True, exist_ok=True)
         ctx = contexte(m, a)
-        t2, lab = nib.load(src / motif(vol["t2w"], a, **ctx)), nib.load(src / motif(vol["labels"], a, **ctx))
-        aff_t2, aff_lab = t2.affine, lab.affine
+        lab = nib.load(src / motif(vol["labels"], a, **ctx))
+        # T2w facultatif : `surfx run` ne lit que la segmentation (cohorte : images sous accord laissées où elles sont)
+        t2 = nib.load(src / motif(vol["t2w"], a, **ctx)) if vol.get("t2w") else None
+        aff_t2, aff_lab = (t2.affine if t2 is not None else None), lab.affine
         if vol.get("echelle_mirtk"):
             # atlas dans un espace commun mis à l'échelle (dHCP volumétrique) : retour à la taille native de l'âge
             inv = np.diag(list(1.0 / echelle_mirtk(src / motif(vol["echelle_mirtk"], a))) + [1.0])
-            aff_t2, aff_lab = inv @ aff_t2, inv @ aff_lab
-        nib.save(nib.Nifti1Image(np.asanyarray(t2.dataobj), aff_t2), anat / f"sub-{jeu}_ses-{a}_T2w.nii.gz")
+            aff_t2, aff_lab = (inv @ aff_t2 if t2 is not None else None), inv @ aff_lab
+        if t2 is not None:
+            nib.save(nib.Nifti1Image(np.asanyarray(t2.dataobj), aff_t2), anat / f"sub-{jeu}_ses-{a}_T2w.nii.gz")
         out = remapper(np.rint(lab.get_fdata()).astype(int), table, aff_lab)
         nib.save(nib.Nifti1Image(out, aff_lab), seg / f"sub-{jeu}_ses-{a}_desc-bounti_dseg.nii.gz")
     print(f"bids : {len(m['temps']['ages'])} séances dans {d}")
@@ -760,7 +779,7 @@ def controle_surfaces(m, travail):
     lignes, rc = ["age\tt\trms_mm\tmediane_mm\tp95_mm\trapport_aire\tsommets\tsommets_reference\tsymetrie"], 0
     for a in m["temps"]["ages"]:
         pre = anat / f"ses-{a}" / "anat" / f"sub-{sub}_ses-{a}_hemi-{cote}"
-        ref = source_locale(m, travail) / motif(surf["controle"], a, cote=cote)
+        ref = source_locale(m, travail) / motif(surf["controle"], a, cote=cote, **contexte(m, a))
         pial, white = Path(f"{pre}_pial.surf.gii"), Path(f"{pre}_white.surf.gii")
         if not ref.is_file():
             # copie sans source/ (calcul sur une autre machine, données rapatriées de Garage) : contrôle sauté
@@ -917,7 +936,9 @@ def main(argv=None):
     ap.add_argument("--nom", action="store_true", help="affiche le nom du jeu de chaque manifeste et s'arrête")
     args = ap.parse_args(argv)
     try:
-        ms = [choisir_participant(lire(p), args.participant) for p in args.manifestes]
+        ms = [lire(p) for p in args.manifestes]
+        if not args.verifier:  # vérifier un manifeste ne lit pas ses données (participants d'un jeu à sujets)
+            ms = [choisir_participant(m, args.participant) for m in ms]
         for m in ms:
             if args.resolution is not None:
                 m["_resolution"] = args.resolution
