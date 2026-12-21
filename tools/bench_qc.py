@@ -176,20 +176,21 @@ def topologie(path):
             "degenerate_faces": int((aires <= 1e-12 * max(aires.max(), 1e-30)).sum()), "self_intersections": None}
 
 
-def controles_surface(b, s, r, src, a, suf=""):
-    """Contrôles de surfoxide-check sur une surface (`r` : bloc pial ou white du rapport de surfx)."""
+def controles_surface(b, s, r, src, a, suf="", etape="surfaces", sinon="ECHEC"):
+    """Contrôles de surfoxide-check sur une surface (`r` : bloc pial ou white du rapport de surfx) ; `sinon` : verdict
+    d'un contrôle de topologie manqué (ALERTE pour la blanche simulée, déduite du modèle)."""
     nom = {"pial": "piale", "white": "blanche"}[s]
-    b.test("surfaces", f"{nom}_fermee{suf}", r["boundary_edges"], r["boundary_edges"] == 0, "= 0 arête de bord", src, a)
+    b.test(etape, f"{nom}_fermee{suf}", r["boundary_edges"], r["boundary_edges"] == 0, "= 0 arête de bord", src, a, sinon=sinon)
     nm = r["non_manifold_edges"] + r.get("non_manifold_vertices", 0)
-    b.test("surfaces", f"{nom}_2variete{suf}", nm, nm == 0, "= 0 arête ou sommet non variété", src, a)
-    b.test("surfaces", f"{nom}_composantes{suf}", r["components"], r["components"] == 1, "= 1", src, a)
-    b.test("surfaces", f"{nom}_genre{suf}", r["genus"], r["genus"] == 0, "= 0", src, a)
+    b.test(etape, f"{nom}_2variete{suf}", nm, nm == 0, "= 0 arête ou sommet non variété", src, a, sinon=sinon)
+    b.test(etape, f"{nom}_composantes{suf}", r["components"], r["components"] == 1, "= 1", src, a, sinon=sinon)
+    b.test(etape, f"{nom}_genre{suf}", r["genus"], r["genus"] == 0, "= 0", src, a, sinon=sinon)
     if r.get("self_intersections") is None:
-        b.ajout("surfaces", f"{nom}_auto_intersections{suf}", "non vérifié", "= 0", "ALERTE", src, a)
+        b.ajout(etape, f"{nom}_auto_intersections{suf}", "non vérifié", "= 0", "ALERTE", src, a)
     else:
-        b.test("surfaces", f"{nom}_auto_intersections{suf}", r["self_intersections"], r["self_intersections"] == 0, "= 0",
-               src, a)
-    b.test("surfaces", f"{nom}_faces_degenerees{suf}", r["degenerate_faces"], r["degenerate_faces"] == 0, "= 0", src, a,
+        b.test(etape, f"{nom}_auto_intersections{suf}", r["self_intersections"], r["self_intersections"] == 0, "= 0",
+               src, a, sinon=sinon)
+    b.test(etape, f"{nom}_faces_degenerees{suf}", r["degenerate_faces"], r["degenerate_faces"] == 0, "= 0", src, a,
            sinon="ALERTE")
 
 
@@ -405,6 +406,8 @@ def simulation(b, m, d, sub):
             b.test("simulation", f"t_final{suf}", t, t >= SEUILS["t_final"], f">= {SEUILS['t_final']:g}", seq, sinon="ALERTE")
             der = run / lignes[-1]["file"]
             b.test("simulation", f"sortie_finale{suf}", int(der.is_file()), der.is_file(), "présente", der)
+            if der.is_file():
+                paire_simulee(b, der, suf)
         res = (scorecard.read_diagnostics(run, None).get("residual") or {})
         src = run / res["source"] if res.get("source") else None
         if res.get("n_inverted_logged") is None:
@@ -420,6 +423,33 @@ def simulation(b, m, d, sub):
         for cle in ("kinetic_energy", "elastic_energy", "force_residual"):
             if res.get(cle) is not None and src is not None and src.name != "sequence.tsv":
                 b.ajout("simulation", f"residu_{cle}{suf}", float(res[cle]), "", "OK", src)
+
+
+def paire_simulee(b, piale, suf=""):
+    """Blanche simulée (E144) de la dernière sortie d'un run, contre sa piale, par `surfx check --outer` (check_pair de
+    surfoxide) : contrat de la blanche (fermée, 2-variété, une composante, genre 0, auto-intersections : ALERTE, la blanche
+    simulée étant une ligne de niveau du modèle, pas une surface reconstruite), blanche dans la piale et intersections du
+    couple (ECHEC), épaisseur minimale (ALERTE) et moyenne. Sans blanche (run antérieur à E144) : une
+    ALERTE ; sans surfx : rien de plus que sa présence."""
+    import plissement as pl
+    w = piale.with_name(piale.name.replace("_pial.surf.gii", "_white.surf.gii"))
+    if w == piale or not w.is_file():
+        b.ajout("simulation", f"blanche_finale{suf}", 0, "présente (E144)", "ALERTE", w)
+        return
+    b.ajout("simulation", f"blanche_finale{suf}", 1, "présente (E144)", "OK", w)
+    r = pl.check_paire(w, piale, pl.surfx_exe())
+    if r is None:
+        return
+    if r.get("surface"):
+        controles_surface(b, "white", r["surface"], w, "", suf, etape="simulation", sinon="ALERTE")
+    p = r.get("pair") or {}
+    b.test("simulation", f"blanche_dans_piale{suf}", p.get("inner_inside_outer"), bool(p.get("inner_inside_outer")),
+           "vrai", w)
+    b.test("simulation", f"paire_intersections{suf}", p.get("intersections"), p.get("intersections") == 0, "= 0", w)
+    mn, lim = p.get("min_distance"), p.get("min_thickness", 0.0)
+    b.test("simulation", f"epaisseur_min_mm{suf}", mn, mn is not None and mn >= lim, f">= {lim:g}", w, sinon="ALERTE")
+    if p.get("mean_distance") is not None:
+        b.ajout("simulation", f"epaisseur_moyenne_mm{suf}", float(p["mean_distance"]), "", "OK", w)
 
 
 LIGNE_TABLE = re.compile(r"^\s*\d+\s+[-\d.e+]+(\s+[-\d.e+]+){6}\s+\d+")

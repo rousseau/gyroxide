@@ -1,5 +1,5 @@
 //! `gyroxide run --bids` on a small ball (CPU, f64): run directory, sequence.tsv, status.json,
-//! config.toml, dataset_description.json and GIfTI surfaces in image space (gyroxide#2, #3).
+//! config.toml, dataset_description.json and GIfTI surfaces in image space (gyroxide#2, #3), pial and white (E144).
 
 mod common;
 
@@ -65,6 +65,29 @@ fn bids_run_directory() {
         assert_eq!(r.ga_weeks, None, "braingrowth: no ga_weeks");
     }
     assert_eq!(seq[1].file, "sub-01_ses-2_hemi-R_desc-sim_step-0000020_pial.surf.gii");
+    // white surface (E144) next to each pial surface: closed, GrayWhite, strictly inside the pial
+    for r in &seq {
+        let wfile = r.file.replace("_pial.surf.gii", "_white.surf.gii");
+        let (w, wmeta) = surfoxide_io::gifti::read_surface(run.join(&wfile)).unwrap();
+        let (p, _) = surfoxide_io::gifti::read_surface(run.join(&r.file)).unwrap();
+        assert_eq!(wmeta.primary.as_deref(), Some("CortexRight"));
+        assert_eq!(wmeta.secondary.as_deref(), Some("GrayWhite"), "{wfile}");
+        let vol = |m: &surfoxide_core::TriMesh| {
+            m.faces()
+                .iter()
+                .map(|f| {
+                    let [a, b, c] = f.map(|i| m.vertices()[i as usize]);
+                    a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+                        + a[2] * (b[0] * c[1] - b[1] * c[0])
+                })
+                .sum::<f64>()
+                / 6.0
+        };
+        let (vw, vp) = (vol(&w), vol(&p));
+        assert!(vw > 0.0 && vw < 0.9 * vp, "{wfile}: white volume {vw} vs pial {vp}");
+        let euler = w.vertices().len() as i64 - (3 * w.faces().len() / 2) as i64 + w.faces().len() as i64;
+        assert_eq!(euler, 2, "{wfile}: closed genus 0");
+    }
     // step 0: the initial surface, back in the frame of the input (mm)
     let (s0, meta) = surfoxide_io::gifti::read_surface(run.join(&seq[0].file)).unwrap();
     assert_eq!(meta.primary.as_deref(), Some("CortexRight"));

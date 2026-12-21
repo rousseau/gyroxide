@@ -97,6 +97,10 @@ sinon la racine elle-même (même règle que medoxide et surfoxide) :
   "updated", "message"}` (dates ISO 8601 UTC), réécrit de façon atomique à chaque diagnostic ;
   `failed` avec le message en cas d'erreur ou d'état non fini (NaN) ;
 - `sub-X[_ses-Y]_hemi-L_desc-sim_step-<pas sur 7 chiffres>_pial.surf.gii` ;
+- `sub-X[_ses-Y]_hemi-L_desc-sim_step-<pas sur 7 chiffres>_white.surf.gii` (E144) : surface blanche simulée,
+  interface entre la couche corticale et le noyau (ligne de niveau d = H de la distance à la surface initiale, celle où
+  bascule l'indicateur cortical g_m du modèle), mêmes conventions que la piale (`GrayWhite`) ; hors BIDS,
+  `white_<pas>.surf.gii` et `white_final.surf.gii` à côté de `surface_<pas>.surf.gii` ;
 - `derivatives/gyroxide/dataset_description.json` (`GeneratedBy` : `Name`, `Version`, `Commit`,
   `CodeURL`, `CommandLine`).
 

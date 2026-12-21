@@ -356,7 +356,7 @@ Contrôle sur CRL SG 21, piale de l'atlas (0,59 mm) contre piale à 0,35 mm (0,4
 | `bande_1_2` … `bande_8_16` | puissance de la courbure moyenne par bandes de 1–2, 2–4, 4–8, 8–16 mm (filtre de chaleur, `fold_standard.py`) |
 | `arete_entree_mm`, `arete_cible_mm`, `arete_mediane_mm`, `reechantillonnage`, `sommets` | arête médiane de la surface fournie, cible c, arête médiane et nombre de sommets après rééchantillonnage, méthode (`remesh` ou `loop`) |
 | `H_*`, `K_*` | courbures moyenne (laplacien cotangent, > 0 sur les crêtes) et gaussienne (défaut angulaire), à la façon de Toro : moyenne, écart-type, 5e, 50e, 95e centiles pondérés par l'aire (mm⁻¹, mm⁻²) |
-| `epaisseur_moy_mm` | épaisseur moyenne de surfx (cortex) pour l'atlas ; vide pour la simulation tant qu'elle n'écrit pas de surface blanche (E144) |
+| `epaisseur_moy_mm`, `epaisseur_surfx_mm` | épaisseur corticale, la même mesure pour l'atlas et la simulation (E144, ci-dessous) ; pour l'atlas, en plus, l'épaisseur de surfx par correspondance blanche → piale (masque du cortex) |
 
 Tests (`tools/tests/test_plissement.py`) : sphère (GI = 1, A / V^(2/3) = (36π)^(1/3), H = 1/R, K = 1/R², bandes nulles),
 changement d'échelle, ellipsoïde (Gauss-Bonnet : ∫K dA = 4π), sphère plissée (GI, écart-type de H, selles K < 0, bandes),
@@ -403,6 +403,45 @@ Avec la subdivision de Loop (premier état d'E143), l'écart-type de K valait 1,
 artefact de densité (152 000 contre 291 000 sommets à SG 21, 609 000 contre 291 000 ensuite), que le remaillage supprime
 (1,02 à SG 21, où les deux surfaces sont presque identiques). Les surfaces simulées s'étirent avec la croissance : à SG 37
 leur arête (1,08 mm) dépasse un peu la cible (1,04 mm).
+
+## Surface blanche simulée et épaisseur (E144)
+
+`gyroxide run` écrit, à côté de chaque piale simulée, la surface blanche simulée :
+`…_desc-sim_step-<pas>_white.surf.gii` dans un run BIDS, `white_<pas>.surf.gii` et `white_final.surf.gii` sinon ; mêmes
+conventions que la piale (RAS mm, faces vers l'extérieur, `GrayWhite`). Le modèle n'a pas de blanche à lui : sa couche
+corticale est l'ensemble des points dont la distance d à la surface initiale (configuration de référence) est sous
+l'épaisseur H, l'indicateur g_m = gr / (1 + exp(10 (d/H − 1))) basculant en d = H. La blanche est la ligne de niveau
+d/H − 1 = 0 du champ linéaire par tétraèdre (marching tetrahedra), avec H par nœud (H(t) de la loi, ou les valeurs par nœud
+d'une loi nodale, au premier nœud avec épaississement) ; ses sommets sont sur des arêtes du maillage, à poids fixe, et suivent
+la déformation. Seule la plus grande composante connexe est gardée (poches de noyau dans les parties minces). Contrat dans
+`guioxide/docs/donnees.md`, sortie `white_surfaces` (facultative) de `gyroxide run --describe`.
+
+**Épaisseur, même mesure des deux côtés** (`tools/plissement.py`, colonne `epaisseur_moy_mm`) : blanche remaillée à la cible
+c (E143), puis `surfx check <blanche> --outer <piale>` : distance moyenne des sommets de la blanche à la piale
+(`pair.mean_distance`). Pour l'atlas, la blanche est celle de surfx ; l'épaisseur de surfx par correspondance (masque du
+cortex) reste dans `epaisseur_surfx_mm`, et vaut environ 1,2 fois la première (CRL SG 21 : 1,62 contre 1,32 mm).
+
+**Bilan qualité** (`bench_qc.py`, étape simulation) : sur la dernière sortie de chaque run, `surfx check --outer` (check_pair
+de surfoxide) : `blanche_dans_piale` et `paire_intersections` (ECHEC), `epaisseur_min_mm` (ALERTE sous 0,02 mm),
+`epaisseur_moyenne_mm` ; contrat de la blanche (fermée, 2-variété, une composante, genre 0, auto-intersections) en ALERTE
+seulement, la blanche simulée étant une ligne de niveau du modèle et non une surface reconstruite ; `blanche_finale` en
+ALERTE pour les runs antérieurs à E144.
+
+Essai (21 décembre 2026, PGX, CPU, dans /tmp) : maillage CRL SG 21 à 0,35 mm (62 797 nœuds, 270 149 tétraèdres), loi calée
+`completh175a10r035p2`, 10 pas (9 s) :
+
+| | simulation, pas 10 | atlas SG 21 |
+|---|---|---|
+| sommets de la blanche | 2 171 | 18 192 (surfx) |
+| épaisseur moyenne (`epaisseur_moy_mm`) | 4,51 mm | 1,32 mm |
+| distance minimale blanche → piale | 4,08 mm | 0,10 mm |
+| genre de la blanche | 2 (ALERTE) | 0 |
+| blanche dans la piale, intersections | oui, 0 | oui, 0 |
+
+La couche corticale du modèle est 3,4 fois plus épaisse que le cortex de l'atlas : H = 0,147 en unités normalisées
+(tallinen2016 × 1,75) vaut 4,4 mm sur ce cerveau, contre 1,3 à 1,6 mm mesurés. À cette profondeur la ligne de niveau traverse
+la partie grossière du maillage (peu de sommets) et les régions minces (deux anses). Sur une boule (`--ball 24`), la blanche
+est une sphère de genre 0 et l'épaisseur mesurée vaut H (0,0837 pour H = 0,084).
 
 ## Reste à faire
 

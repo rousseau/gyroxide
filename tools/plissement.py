@@ -27,8 +27,11 @@ aux surfaces simulées, sans correspondance de sommets.
      - puissance de courbure moyenne par bandes 1-2, 2-4, 4-8, 8-16 mm (filtre de chaleur, tools/fold_standard.py) ;
      - courbures moyenne H (laplacien cotangent) et gaussienne K (défaut angulaire), à la façon de Toro : moyenne, écart-type,
        5e, 50e et 95e centiles pondérés par l'aire (mm^-1, mm^-2 ; H > 0 sur les crêtes ; sphère de rayon R : 1/R, 1/R²) ;
-     - épaisseur moyenne seulement si une surface blanche existe (épaisseur de surfx pour l'atlas ; vide pour la simulation
-       tant qu'E144 n'écrit pas sa blanche).
+     - épaisseur corticale, si une surface blanche est donnée (`blanche`) : la même mesure pour l'atlas et la simulation
+       (blanche simulée d'E144, interface cortex / noyau du maillage) : blanche remaillée à la cible c, puis
+       `surfx check <blanche> --outer <piale>`, distance moyenne des sommets de la blanche à la piale (pair.mean_distance,
+       mm ; colonne epaisseur_moy_mm, vide sans surfx) ; pour l'atlas, en plus, l'épaisseur de surfx par correspondance
+       blanche -> piale (thickness.shape.gii, masque du cortex ; colonne epaisseur_surfx_mm).
 3. mesures/plissement.tsv (tools/bench.py, étape measure) : une ligne par (jeu, age, t, source atlas|simulation, variante).
 """
 import os
@@ -52,7 +55,7 @@ COLONNES = (["jeu", "age", "t", "source", "variante", "fichier", "arete_entree_m
              "aire_mm2", "rapport_aire_a0", "volume_mm3", "gi", "indice_av", "prof_p95_p5_mm", "part_aire_sillon"]
             + [f"bande_{b}" for b in BANDES]
             + [f"{c}_{s}" for c in ("H", "K") for s in ["moy", "et"] + [f"p{q}" for q in QUANTILES]]
-            + ["epaisseur_moy_mm"])
+            + ["epaisseur_moy_mm", "epaisseur_surfx_mm"])
 
 
 # --- géométrie --------------------------------------------------------------------------------------------------------
@@ -212,10 +215,43 @@ def dpf_star(v, f, exe):
         return nib.load(str(Path(t) / "s_dpfstar.shape.gii")).darrays[0].data.astype(float)
 
 
-def mesures(v, f, *, epaisseur=None, surfx=None, remesh=None, rel=REL):
+def check_paire(blanche, piale, exe, min_epaisseur=0.02):
+    """Rapport JSON de `surfx check <blanche> --outer <piale>` (contrat de la blanche, imbrication, distances : bloc
+    `pair`), sur deux fichiers GIfTI ; None sans surfx ou en cas d'échec."""
+    import json
+    if exe is None:
+        return None
+    with tempfile.TemporaryDirectory() as t:
+        out = Path(t) / "check.json"
+        subprocess.run([exe, "check", str(blanche), "--outer", str(piale), "--min-thickness", repr(min_epaisseur),
+                        "--json", str(out)], capture_output=True, text=True, timeout=1200)
+        return json.loads(out.read_text()) if out.is_file() else None
+
+
+def epaisseur_paire(blanche, piale, exe, remesh=None, cible=None):
+    """Épaisseur moyenne (mm) d'un couple (sommets, faces) blanche / piale : blanche remaillée à `cible` (si `remesh`),
+    puis distance moyenne de ses sommets à la piale (`surfx check`, pair.mean_distance) ; None sans surfx."""
+    if exe is None:
+        return None
+    vw, fw = blanche
+    if remesh is not None and cible is not None:
+        r = remailler(vw, fw, cible, remesh)
+        if r is not None:
+            vw, fw = r
+    with tempfile.TemporaryDirectory() as t:
+        bw, pp = Path(t) / "white.surf.gii", Path(t) / "pial.surf.gii"
+        ecrire_gii(bw, vw, fw)
+        ecrire_gii(pp, *piale)
+        r = check_paire(bw, pp, exe)
+    d = (r or {}).get("pair", {}).get("mean_distance")
+    return float(d) if d is not None else None
+
+
+def mesures(v, f, *, blanche=None, epaisseur=None, surfx=None, remesh=None, rel=REL):
     """Mesures de plissement d'une surface fermée (en mm) ; rend un dictionnaire des colonnes de COLONNES (sauf jeu, age,
     t, source, variante, fichier, rapport_aire_a0). `remesh` : binaire gyroxide du remaillage isotrope (gyroxide_exe) ;
-    None : subdivision de Loop."""
+    None : subdivision de Loop. `blanche` : (sommets, faces) de la surface blanche du même hémisphère, pour l'épaisseur
+    (surfx) ; `epaisseur` : épaisseur de surfx déjà connue (atlas), recopiée dans epaisseur_surfx_mm."""
     from fold_standard import Surface
     # aire, volume et GI : sur la surface d'origine (exacts ; le rééchantillonnage lisse à l'échelle de l'arête)
     vol = abs(volume_signe(v, f))
@@ -223,6 +259,9 @@ def mesures(v, f, *, epaisseur=None, surfx=None, remesh=None, rel=REL):
     out = {"aire_mm2": aire, "volume_mm3": vol, "gi": aire / ConvexHull(v).area, "indice_av": aire / vol ** (2 / 3)}
     cible = rel * vol ** (1 / 3)
     out["arete_entree_mm"] = arete_mediane(v, f)
+    out["epaisseur_moy_mm"] = None
+    if blanche is not None:
+        out["epaisseur_moy_mm"] = epaisseur_paire(blanche, (v, f), surfx, remesh=remesh, cible=cible)
     v, f, med, methode = reechantillonner(v, f, cible, remesh=remesh)
     hull = ConvexHull(v)
     out.update(arete_cible_mm=cible, arete_mediane_mm=med, reechantillonnage=methode, sommets=len(v))
@@ -240,7 +279,7 @@ def mesures(v, f, *, epaisseur=None, surfx=None, remesh=None, rel=REL):
         out["part_aire_sillon"] = float(m[prof > 0].sum() / m.sum())
     else:
         out["prof_p95_p5_mm"] = out["part_aire_sillon"] = None
-    out["epaisseur_moy_mm"] = epaisseur
+    out["epaisseur_surfx_mm"] = epaisseur
     return out
 
 

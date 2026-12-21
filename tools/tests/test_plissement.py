@@ -127,6 +127,20 @@ class Geometrie(unittest.TestCase):
         self.assertGreater(sum(pli[f"bande_{b}"] for b in pl.BANDES), 100 * sum(lisse[f"bande_{b}"] for b in pl.BANDES))
 
 
+class Epaisseur(unittest.TestCase):
+    @unittest.skipUnless(pl.surfx_exe(), "surfx absent")
+    def test_spheres_concentriques(self):
+        """Blanche de rayon 8 dans une piale de rayon 10 : épaisseur 2 mm (distance moyenne de surfx check), la même par
+        `mesures` (blanche remaillée à la cible si le binaire gyroxide est là) ; sans surfx, vide."""
+        v, f = icosphere(4)
+        e = pl.epaisseur_paire((8 * v, f), (10 * v, f), pl.surfx_exe())
+        self.assertAlmostEqual(e, 2.0, delta=0.05)
+        mes = pl.mesures(10 * v, f, blanche=(8 * v, f), surfx=pl.surfx_exe(), remesh=pl.gyroxide_exe())
+        self.assertAlmostEqual(mes["epaisseur_moy_mm"], 2.0, delta=0.05)
+        self.assertIsNone(mes["epaisseur_surfx_mm"])
+        self.assertIsNone(pl.epaisseur_paire((8 * v, f), (10 * v, f), None))
+
+
 class Tableau(unittest.TestCase):
     def test_bench(self):
         """mesure_plissement sur un petit jeu : atlas à deux âges, simulation à deux sorties ; rapport simulation / atlas."""

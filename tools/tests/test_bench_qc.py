@@ -22,6 +22,10 @@ sys.path.insert(0, str(ROOT / "tools"))
 import bench  # noqa: E402
 import bench_qc  # noqa: E402
 import mesh_quality  # noqa: E402
+import plissement  # noqa: E402
+
+sys.path.insert(0, str(ROOT / "tools" / "tests"))
+from test_plissement import icosphere  # noqa: E402
 
 TET_REGULIER = np.array([[1, 1, 1], [1, -1, -1], [-1, 1, -1], [-1, -1, 1]], float)
 
@@ -151,10 +155,15 @@ class JeuSynthetique(unittest.TestCase):
         run = anat / "run-complet"
         run.mkdir()
         (run / "status.json").write_text(json.dumps({"state": "done"}))
+        fin = f"sub-{sub}_ses-85_hemi-L_desc-sim_step-0000009_pial.surf.gii"
         (run / "sequence.tsv").write_text(
             "step\ttime\tga_weeks\tfile\tgi\tenergy\tn_contacts\n0\t0\tn/a\tf0.gii\t1.0\t0.1\t0\n"
-            f"9\t1.0\tn/a\tf9.gii\t{'nan' if abime else '1.5'}\t0.2\t3\n")
-        (run / "f9.gii").write_text("")
+            f"9\t1.0\tn/a\t{fin}\t{'nan' if abime else '1.5'}\t0.2\t3\n")
+        # piale et blanche simulées (E144) : sphères concentriques de rayons 10 et 8 mm ; pas de blanche si abîmé
+        v, f = icosphere(3)
+        plissement.ecrire_gii(run / fin, 10 * v, f)
+        if not abime:
+            plissement.ecrire_gii(run / fin.replace("_pial.", "_white."), 8 * v, f)
         (d / "journaux").mkdir()
         (d / "journaux" / "run-complet.log").write_text(
             "     step         t          Uk          Ue      area    volume       dx       dy   ninv\n"
@@ -185,6 +194,11 @@ class JeuSynthetique(unittest.TestCase):
             self.assertTrue(any(k[0] == e for k in v), e)
         self.assertIn("0 ECHEC", out)
         self.assertTrue(rapport.splitlines()[0].endswith("\tqc"))
+        self.assertEqual(v[("simulation", "blanche_finale[complet]", "")], "OK")
+        if plissement.surfx_exe():
+            for c in ("blanche_dans_piale", "paire_intersections", "epaisseur_min_mm", "blanche_genre",
+                      "blanche_fermee", "epaisseur_moyenne_mm"):
+                self.assertEqual(v[("simulation", f"{c}[complet]", "")], "OK", c)
 
     def test_abime(self):
         v, out, _ = self.bilan(True)
@@ -200,6 +214,7 @@ class JeuSynthetique(unittest.TestCase):
             ("calage", "ecart_aire", "97"): "ECHEC",
             ("simulation", "valeurs_nan[complet]", ""): "ECHEC",
             ("simulation", "elements_retournes[complet]", ""): "ECHEC",
+            ("simulation", "blanche_finale[complet]", ""): "ALERTE",
         }
         for k, x in attendu.items():
             self.assertEqual(v.get(k), x, k)
