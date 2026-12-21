@@ -332,7 +332,7 @@ benchmark n'utilise que `plissement.py`.
 
 **Rééchantillonnage commun.** Arête cible c = 0,02 · V^(1/3) (V : volume enfermé par la surface), la même règle des deux côtés :
 remaillage isotrope de surfoxide (`gyroxide remesh`, qui appelle `surfoxide-remesh::remesh` : coupure, fusion, bascule,
-relaxation tangentielle, projection sur la surface d'origine ; surfoxide épinglé à 347ae37, correctif de sa boucle sans fin,
+relaxation tangentielle, projection sur la surface d'origine ; surfoxide épinglé sur main à 171722e, correctif de sa boucle sans fin,
 rousseau/surfoxide#13). L'arête médiane finale est voisine de c (colonne `arete_mediane_mm`), que la surface fournie soit plus
 fine ou plus grossière ; colonne `reechantillonnage` = `remesh`. Sans binaire gyroxide compilé, repli sur la subdivision de
 Loop (`loop` : affine seulement, par pas de 2, et K dépend alors de la densité d'entrée).
@@ -469,5 +469,4 @@ report en 4 min 20 (contrôle : écart médian 0,35 à 0,53 mm à la mi-épaisse
 
 - Mesures Toro : H et K sont dans `plissement.tsv` (E143) ; la seconde direction principale et les mesures multi-échelles
   d'E126/E127 (autre fil) restent à brancher.
-- Épingler surfoxide sur `main` une fois rousseau/surfoxide#13 fusionnée (révision 347ae37 de la branche aujourd'hui).
 - Triangulation commune entre âges pour les jeux sans correspondance (macaque : sphères ico5/ico6 et aMSM d'ONPRC).
