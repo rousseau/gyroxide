@@ -697,24 +697,28 @@ def mesure_plissement(m, travail, passe=1):
     """Mesures de plissement uniformes (tools/plissement.py, E143) des surfaces piales de l'atlas à chaque âge et, s'il y en
     a une, de la simulation de la passe (sortie au temps normalisé le plus proche de chaque âge) : mesures/plissement.tsv,
     une ligne par (âge, source atlas|simulation, variante = label du run). Les lignes de l'atlas déjà mesurées (même
-    fichier) sont reprises ; celles de la variante courante remplacées."""
+    fichier, même rééchantillonnage : remesh si le binaire gyroxide est là, sinon loop) sont reprises ; celles de la variante
+    courante remplacées."""
     sys.path.insert(0, str(ROOT / "tools"))
     import plissement as pl
     d = dossier_jeu(m, travail)
     out = d / "mesures" / "plissement.tsv"
     anciennes = pl.lire(out)
-    exe, jeu = pl.surfx_exe(), m["jeu"]["nom"]
+    exe, gx, jeu = pl.surfx_exe(), pl.gyroxide_exe(), m["jeu"]["nom"]
+    methode = "remesh" if gx else "loop"
     lignes = []
     for a in m["temps"]["ages"]:
         p = piale_mesuree(m, travail, a)
         fichier = str(p.relative_to(d)) if p.is_relative_to(d) else str(p)
-        deja = [r for r in anciennes if r["source"] == "atlas" and r["fichier"] == fichier]
+        deja = [r for r in anciennes if r["source"] == "atlas" and r["fichier"] == fichier
+                and r.get("reechantillonnage") == methode]
         if deja:
             lignes.append(deja[0])
         elif p.is_file():
             v, f = pl.lire_gii(p)
             lignes.append(pl.ligne(jeu, a, round(temps_normalise(m, a), 4), "atlas", "", fichier,
-                                   pl.mesures(v, f, epaisseur=epaisseur_atlas(m, travail, a), surfx=exe)))
+                                   pl.mesures(v, f, epaisseur=epaisseur_atlas(m, travail, a), surfx=exe,
+                                             remesh=gx)))
     variante = ""
     seq = run_dir(m, travail, passe) / "sequence.tsv" if m.get("simulation", {}).get("label") else None
     if seq is not None and seq.is_file():
@@ -729,7 +733,7 @@ def mesure_plissement(m, travail, passe=1):
                 continue
             v, f = pl.lire_gii(p)
             lignes.append(pl.ligne(jeu, a, round(t, 4), "simulation", variante, str(p.relative_to(d)),
-                                   pl.mesures(v, f, surfx=exe)))
+                                   pl.mesures(v, f, surfx=exe, remesh=gx)))
     gardees = [r for r in anciennes if r["source"] == "simulation" and r["variante"] != variante]
     tout = pl.completer_a0([r for r in lignes if r["source"] == "atlas"]) + pl.completer_a0(gardees)
     tout += pl.completer_a0([r for r in lignes if r["source"] == "simulation"])

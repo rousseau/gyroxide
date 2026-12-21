@@ -1,6 +1,6 @@
 """Tests des mesures de plissement uniformes (tools/plissement.py, E143) sur des surfaces aux valeurs connues : sphère
 (GI = 1, H = 1/R, K = 1/R², A / V^(2/3) = (36 π)^(1/3)), ellipsoïde, surface plissée synthétique ; subdivision de Loop ;
-fichier mesures/plissement.tsv et son rapport. Sans surfx, les colonnes de profondeur restent vides.
+remaillage isotrope (si le binaire gyroxide est compilé) ; fichier mesures/plissement.tsv et son rapport. Sans surfx, les colonnes de profondeur restent vides.
 
     python3 -m unittest discover -s tools/tests -v
 """
@@ -52,10 +52,35 @@ class Geometrie(unittest.TestCase):
     def test_reechantillonnage(self):
         v, f = icosphere(2, 10.0)
         med = pl.arete_mediane(v, f)
-        _, _, m1 = pl.reechantillonner(v, f, med / 3)
+        _, _, m1, meth = pl.reechantillonner(v, f, med / 3)
+        self.assertEqual(meth, "loop")
         self.assertLessEqual(m1, med / 3)
-        _, f2, _ = pl.reechantillonner(v, f, med * 2)
+        _, f2, _, _ = pl.reechantillonner(v, f, med * 2)
         self.assertEqual(len(f2), len(f))  # déjà assez fine : inchangée
+
+    @unittest.skipUnless(pl.gyroxide_exe(), "binaire gyroxide absent (cargo build --release)")
+    def test_remaillage_independant_densite(self):
+        """Remaillage isotrope (gyroxide remesh) : arête médiane voisine de la cible, plus fine ou plus grossière que
+        l'entrée ; sur une sphère plissée donnée à deux densités, H et K (écart-type) ne dépendent plus de la densité."""
+        gx = pl.gyroxide_exe()
+        for niv in (3, 5):
+            v, f = icosphere(niv, 10.0)
+            v2, f2, med, meth = pl.reechantillonner(v, f, 0.4, remesh=gx)
+            self.assertEqual(meth, "remesh")
+            self.assertLess(abs(med / 0.4 - 1), 0.25)
+            self.assertEqual(len(v2) - len(pl.aretes(f2)) + len(f2), 2)
+        # sphère plissée de rayon 10 donnée à 0,4 et 0,2 mm, remaillée à 1 mm (au-dessus des deux) : mêmes écarts-types
+        # de H et de K à 10 % près ; avec Loop (densité laissée à l'entrée), K varie du simple au double
+        res, loop = {}, {}
+        for niv in (5, 6):
+            v, f = icosphere(niv)
+            res[niv] = pl.mesures(10 * plissee(v), f, remesh=gx, rel=0.06)
+            loop[niv] = pl.mesures(10 * plissee(v), f, rel=0.06)
+            self.assertEqual(res[niv]["reechantillonnage"], "remesh")
+            self.assertLess(res[niv]["arete_entree_mm"], res[niv]["arete_cible_mm"])
+        for c in ("H_et", "K_et"):
+            self.assertLess(abs(res[6][c] / res[5][c] - 1), 0.1, c)
+        self.assertGreater(loop[6]["K_et"] / loop[5]["K_et"], 2)
 
     def test_sphere(self):
         r = 10.0
@@ -107,8 +132,8 @@ class Tableau(unittest.TestCase):
         """mesure_plissement sur un petit jeu : atlas à deux âges, simulation à deux sorties ; rapport simulation / atlas."""
         m = bench.lire(ROOT / "benchmarks/macaque-onprc.toml")
         m["temps"]["ages"] = [85, 155]
-        old = os.environ.get("SURFX")
-        os.environ["SURFX"] = "/nonexistent"
+        old, old_gx = os.environ.get("SURFX"), os.environ.get("GYROXIDE")
+        os.environ["SURFX"] = os.environ["GYROXIDE"] = "/nonexistent"  # Loop, rapide et sans binaire
         try:
             with tempfile.TemporaryDirectory() as t:
                 d = bench.dossier_jeu(m, t)
@@ -141,10 +166,11 @@ class Tableau(unittest.TestCase):
                 self.assertEqual(len(rap), 3)
                 self.assertTrue(rap[1].split("\t")[4].startswith("1"))  # aire simulation / atlas à 85 : 1
         finally:
-            if old is None:
-                os.environ.pop("SURFX", None)
-            else:
-                os.environ["SURFX"] = old
+            for k, x in (("SURFX", old), ("GYROXIDE", old_gx)):
+                if x is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = x
 
 
 if __name__ == "__main__":
