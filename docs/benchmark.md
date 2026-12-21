@@ -368,6 +368,26 @@ celle de l'atlas), rapports simulation / atlas :
 Le cerveau simulé est trop petit et trop peu plissé aux grandes échelles, mais trop riche en plis fins (bande 1–2 mm jusqu'à
 2 fois celle de l'atlas) : ce que l'aire et le GI seuls ne montrent pas.
 
+CRL, loi calée (`completh175a10r035p2` : H ×1,75 → 1,0, arêtes de 0,35 mm, passe 2), cinq âges, simulation / atlas :
+
+| SG | 21 | 25 | 29 | 33 | 37 |
+|---|---|---|---|---|---|
+| aire | 1,03 | 1,02 | 1,01 | 1,02 | 1,03 |
+| GI | 1,02 | 1,11 | 1,15 | 1,13 | 1,12 |
+| A / V^(2/3) | 1,02 | 1,16 | 1,29 | 1,42 | 1,47 |
+| profondeur p95 − p5 (DPF*) | 1,05 | 1,11 | 0,86 | 0,88 | 0,87 |
+| part de l'aire en sillon | 1,02 | 1,05 | 1,15 | 1,23 | 1,21 |
+| bande 1–2 mm | 1,17 | 1,81 | 2,00 | 1,46 | 1,11 |
+| bande 4–8 mm | 1,12 | 1,10 | 1,04 | 0,83 | 0,74 |
+| écart-type de K | 1,75 | 1,25 | 0,74 | 0,47 | 0,27 |
+
+L'aire est calée (à 3 % près), mais le volume enfermé de la simulation croît moins que celui de l'atlas (A / V^(2/3) 1,47 à
+SG 37) : les plis sont plus nombreux et moins profonds. **Limite visible à SG 21** : la simulation part de la piale surfx à
+0,35 mm (dossier `res-0.35`), l'atlas est mesuré sur la piale à 0,5 mm ; après subdivision, 152 000 contre 291 000 sommets, et
+l'écart-type de K diffère déjà de 75 % pour deux surfaces presque identiques (aire 1,03). Les distributions de H et de K
+dépendent de la densité tant que le rééchantillonnage ne donne pas une arête commune exacte : à lire avec prudence ; aire, GI,
+A / V^(2/3), DPF* et bandes larges y sont bien moins sensibles.
+
 ## Reste à faire
 
 - Mesures Toro : H et K sont dans `plissement.tsv` (E143) ; la seconde direction principale et les mesures multi-échelles
