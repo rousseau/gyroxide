@@ -321,10 +321,92 @@ Essai en lecture (21 décembre 2026, PGX, copies dans /tmp des sorties de `~/scr
 | macaque ONPRC | 352 | 334 | 16 | 2 | éléments retournés en fin de run : 122 (`completr02tr`, arêtes de 0,2 mm), 4 (`completr03`) ; calage non atteint pour r025 et r03 (une passe) ; tétraèdres plats (res-0.2), 2,0 tétraèdres dans l'épaisseur (res-0.45) ; diagnostics du run `complet` du 15 décembre non retrouvés |
 | CRL | 889 | 875 | 1 | 13 | segmentation, surfaces, maillage et calage OK ; 20 à 145 éléments retournés à t ≈ 1 dans tous les runs dont le journal est retrouvé (dont 145 pour `completh175a10r035p2`, la loi calée à 0,35 mm) |
 
+## Mesures de plissement uniformes (E143)
+
+Une seule fonction de mesure (`tools/plissement.py`, `mesures`) pour les surfaces piales de l'atlas et pour les surfaces
+simulées, sans correspondance de sommets : l'étape `measure` écrit `mesures/plissement.tsv`, une ligne par (jeu, âge, t,
+source `atlas` | `simulation`, variante = label du run) ; les lignes de l'atlas déjà mesurées sont reprises, celles de la
+variante courante remplacées. `report` en tire `rapport_plissement.tsv` (simulation / atlas à chaque âge). `tools/fold_metrics.py`
+(runs de l'atlas dHCP à correspondance de sommets : placement des plis, épaisseur sommet à sommet) reste tel quel ; le
+benchmark n'utilise que `plissement.py`.
+
+**Rééchantillonnage commun.** Arête cible c = 0,02 · V^(1/3) (V : volume enfermé par la surface), la même règle des deux côtés :
+remaillage isotrope de surfoxide (`gyroxide remesh`, qui appelle `surfoxide-remesh::remesh` : coupure, fusion, bascule,
+relaxation tangentielle, projection sur la surface d'origine ; surfoxide épinglé à 347ae37, correctif de sa boucle sans fin,
+rousseau/surfoxide#13). L'arête médiane finale est voisine de c (colonne `arete_mediane_mm`), que la surface fournie soit plus
+fine ou plus grossière ; colonne `reechantillonnage` = `remesh`. Sans binaire gyroxide compilé, repli sur la subdivision de
+Loop (`loop` : affine seulement, par pas de 2, et K dépend alors de la densité d'entrée).
+
+La cible doit rester au-dessus de l'arête des surfaces comparées (colonne `arete_entree_mm`) : plus fine, le remaillage
+reproduit les facettes de l'entrée (projection sur une surface linéaire par morceaux) et l'écart-type de K en redépend. D'où
+0,02 plutôt que 0,01 : les piales de l'atlas ont des arêtes de 0,59 mm, et c vaut 0,56 mm à SG 21 (CRL), 1,04 mm à SG 37.
+Contrôle sur CRL SG 21, piale de l'atlas (0,59 mm) contre piale à 0,35 mm (0,41 mm), presque identiques :
+
+| rééchantillonnage | écart-type de K (atlas / 0,35 mm, mm⁻²) | écart-type de H (mm⁻¹) |
+|---|---|---|
+| Loop, c = 0,01 · V^(1/3) (E143 initial) | 1,46 / 2,55 (+75 %) | 0,65 / 0,90 |
+| remesh, c = 0,29 mm (0,01 · V^(1/3)) | 1,58 / 1,94 (+23 %) | 0,83 / 0,88 |
+| remesh, c = 0,58 mm (0,02 · V^(1/3)) | 0,60 / 0,62 (+3 %) | 0,53 / 0,55 |
+
+| colonne | mesure |
+|---|---|
+| `aire_mm2`, `volume_mm3`, `gi`, `indice_av` | aire, volume enfermé, GI = aire / aire de l'enveloppe convexe, A / V^(2/3) : sur la surface d'origine (exacts ; le rééchantillonnage lisse à l'échelle de l'arête) |
+| `rapport_aire_a0` | A / A du premier âge de la même source et variante |
+| `prof_p95_p5_mm`, `part_aire_sillon` | profondeur DPF* de `surfx depth` (même algorithme pour l'atlas et la simulation), en mm : −DPF* · L, L = V_enveloppe^(1/3), positive dans les sillons ; p95 − p5 ; part de l'aire en sillon (profondeur > 0). Vides sans surfx |
+| `bande_1_2` … `bande_8_16` | puissance de la courbure moyenne par bandes de 1–2, 2–4, 4–8, 8–16 mm (filtre de chaleur, `fold_standard.py`) |
+| `arete_entree_mm`, `arete_cible_mm`, `arete_mediane_mm`, `reechantillonnage`, `sommets` | arête médiane de la surface fournie, cible c, arête médiane et nombre de sommets après rééchantillonnage, méthode (`remesh` ou `loop`) |
+| `H_*`, `K_*` | courbures moyenne (laplacien cotangent, > 0 sur les crêtes) et gaussienne (défaut angulaire), à la façon de Toro : moyenne, écart-type, 5e, 50e, 95e centiles pondérés par l'aire (mm⁻¹, mm⁻²) |
+| `epaisseur_moy_mm` | épaisseur moyenne de surfx (cortex) pour l'atlas ; vide pour la simulation tant qu'elle n'écrit pas de surface blanche (E144) |
+
+Tests (`tools/tests/test_plissement.py`) : sphère (GI = 1, A / V^(2/3) = (36π)^(1/3), H = 1/R, K = 1/R², bandes nulles),
+changement d'échelle, ellipsoïde (Gauss-Bonnet : ∫K dA = 4π), sphère plissée (GI, écart-type de H, selles K < 0, bandes),
+subdivision de Loop (Euler), remaillage (arête voisine de la cible, Euler ; sphère plissée donnée à 0,4 et 0,2 mm : écarts-types
+de H et de K à 10 % près, contre un facteur 2 avec Loop ; sauté sans binaire gyroxide), tableau et rapport sur un petit jeu.
+Coût : quelques secondes par surface (remaillage 1 à 10 s, filtre de chaleur sur 20 000 à 50 000 sommets).
+
+Essai en lecture sur une copie d'ONPRC (run `complet`, première passe, loi non calée : l'aire finale n'est que la moitié de
+celle de l'atlas), rapports simulation / atlas (remaillage, c = 0,02 · V^(1/3)) :
+
+| JG | 85 | 97 | 110 | 122 | 135 | 147 | 155 |
+|---|---|---|---|---|---|---|---|
+| aire | 1 | 0,77 | 0,66 | 0,60 | 0,56 | 0,52 | 0,51 |
+| GI | 1 | 0,97 | 0,95 | 0,88 | 0,85 | 0,82 | 0,85 |
+| A / V^(2/3) | 1 | 0,97 | 0,96 | 0,94 | 0,94 | 0,92 | 0,96 |
+| profondeur p95 − p5 (DPF*) | 1 | 0,83 | 0,79 | 0,79 | 0,76 | 0,79 | 0,79 |
+| bande 1–2 mm | 0,93 | 0,99 | 1,47 | 1,82 | 2,07 | 2,29 | 2,70 |
+| bande 8–16 mm | 1,07 | 0,74 | 0,42 | 0,81 | 0,45 | 0,26 | 0,27 |
+| écart-type de H | 0,99 | 1,11 | 1,28 | 1,30 | 1,33 | 1,25 | 1,36 |
+| écart-type de K | 0,95 | 1,15 | 1,60 | 1,52 | 1,59 | 1,45 | 1,57 |
+
+Le cerveau simulé est trop petit et trop peu plissé aux grandes échelles, mais trop riche en plis fins (bande 1–2 mm jusqu'à
+2,7 fois celle de l'atlas, courbures plus dispersées) : ce que l'aire et le GI seuls ne montrent pas. À JG 85, simulation et
+atlas sont la même surface (état initial) : l'écart à 1 (5 à 7 % sur K et les bandes extrêmes) est le bruit du remaillage, qui
+dépend de l'ordre des sommets ; il borne la précision des rapports de H, K et des bandes.
+
+CRL, loi calée (`completh175a10r035p2` : H ×1,75 → 1,0, arêtes de 0,35 mm, passe 2), cinq âges, simulation / atlas :
+
+| SG | 21 | 25 | 29 | 33 | 37 |
+|---|---|---|---|---|---|
+| aire | 1,03 | 1,02 | 1,01 | 1,02 | 1,03 |
+| GI | 1,02 | 1,11 | 1,15 | 1,13 | 1,12 |
+| A / V^(2/3) | 1,02 | 1,16 | 1,29 | 1,42 | 1,47 |
+| profondeur p95 − p5 (DPF*) | 1,02 | 1,24 | 1,09 | 1,06 | 0,95 |
+| part de l'aire en sillon | 1,01 | 1,06 | 1,21 | 1,24 | 1,20 |
+| bande 1–2 mm | 1,07 | 1,85 | 2,03 | 1,63 | 1,33 |
+| bande 4–8 mm | 1,02 | 1,29 | 1,46 | 1,25 | 0,98 |
+| écart-type de H | 1,05 | 1,27 | 1,38 | 1,25 | 1,09 |
+| écart-type de K | 1,02 | 1,48 | 1,72 | 1,40 | 1,16 |
+
+L'aire est calée (à 3 % près), mais le volume enfermé de la simulation croît moins que celui de l'atlas (A / V^(2/3) 1,47 à
+SG 37) : les plis sont plus nombreux, plus serrés (bande 1–2 mm, écart-type de K jusqu'à 1,7 à SG 29) et pas plus profonds.
+Avec la subdivision de Loop (premier état d'E143), l'écart-type de K valait 1,75 à SG 21 puis tombait à 0,27 à SG 37 : un
+artefact de densité (152 000 contre 291 000 sommets à SG 21, 609 000 contre 291 000 ensuite), que le remaillage supprime
+(1,02 à SG 21, où les deux surfaces sont presque identiques). Les surfaces simulées s'étirent avec la croissance : à SG 37
+leur arête (1,08 mm) dépasse un peu la cible (1,04 mm).
+
 ## Reste à faire
 
-- Mesures Toro (courbure moyenne H, gaussienne K, seconde direction principale ; E126/E127, autre fil) : à brancher dans
-  `measure` quand elles seront dans `gyroxide eval`.
-- Mesure d'une simulation (et non plus de la seule ligne de référence) à chaque âge du jeu : la scorecard sait déjà évaluer un run
-  contre l'atlas dHCP ; à généraliser à une cible quelconque (surfaces du jeu, en mm, avec ou sans correspondance de sommets).
+- Mesures Toro : H et K sont dans `plissement.tsv` (E143) ; la seconde direction principale et les mesures multi-échelles
+  d'E126/E127 (autre fil) restent à brancher.
+- Épingler surfoxide sur `main` une fois rousseau/surfoxide#13 fusionnée (révision 347ae37 de la branche aujourd'hui).
 - Triangulation commune entre âges pour les jeux sans correspondance (macaque : sphères ico5/ico6 et aMSM d'ONPRC).

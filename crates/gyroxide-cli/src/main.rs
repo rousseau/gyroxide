@@ -100,6 +100,20 @@ enum Cmd {
         #[arg(long, default_value_t = gyroxide_mesh::clean::DEFAULT_SLIVER_HEIGHT)]
         sliver_height: f64,
     },
+    /// Isotropic remeshing of a closed surface (GIfTI), for the folding measures (tools/plissement.py): the mean
+    /// and Gaussian curvatures are then measured at the same edge length whatever the density of the input
+    /// surface. Botsch-Kobbelt remesher of surfoxide (split, collapse, flip, tangential relaxation, projection
+    /// on the input). Coordinates and GIfTI metadata are kept.
+    Remesh {
+        input: PathBuf,
+        output: PathBuf,
+        /// Target edge length, in the units of the surface (mm).
+        #[arg(long)]
+        target: f64,
+        /// Remeshing iterations.
+        #[arg(long, default_value_t = 5)]
+        iterations: usize,
+    },
     /// Writes a voxel-ball test mesh in Netgen .mesh format.
     Ball {
         /// Cubes per diameter.
@@ -315,6 +329,33 @@ fn main() -> Result<()> {
                 r.kept,
                 m.n_nodes(),
                 m.n_tets()
+            );
+            Ok(())
+        }
+        Cmd::Remesh {
+            input,
+            output,
+            target,
+            iterations,
+        } => {
+            if target.is_nan() || target <= 0.0 {
+                bail!("--target must be positive ({target})");
+            }
+            let (mesh, meta) =
+                surfoxide_io::gifti::read_surface(&input).with_context(|| format!("reading {}", input.display()))?;
+            let params = surfoxide_remesh::RemeshParams {
+                iterations,
+                ..surfoxide_remesh::RemeshParams::new(target)
+            };
+            let out = surfoxide_remesh::remesh(&mesh, &params)
+                .map_err(|e| anyhow::anyhow!("{}: not a closed manifold surface ({e:?})", input.display()))?;
+            surfoxide_io::gifti::write_surface(&output, &out, &meta)
+                .with_context(|| format!("writing {}", output.display()))?;
+            println!(
+                "{}: {} -> {} vertices, target edge {target}",
+                output.display(),
+                mesh.vertices().len(),
+                out.vertices().len()
             );
             Ok(())
         }

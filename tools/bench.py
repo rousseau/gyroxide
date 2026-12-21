@@ -615,6 +615,7 @@ def measure(m, travail, passe=1):
     rc = controle_surfaces(m, travail) if m.get("surfaces", {}).get("controle") else 0
     if m.get("simulation", {}).get("label"):
         rc |= mesure_simulation(m, travail, passe)
+    rc |= mesure_plissement(m, travail, passe)
     if mes.get("cible") == "atlas_dhcp":
         return rc | mesure_contre_dhcp(m, travail, d, scorecard)
     if mes.get("ligne_reference") != "persistence":
@@ -664,6 +665,80 @@ def mesure_simulation(m, travail, passe=1):
     if m.get("_variante") or m.get("_resolution") is not None:
         (d / f"{prefixe(m)}.tsv").write_text("\n".join(lignes) + "\n")  # dernière passe de la variante
     print(f"measure : simulation contre l'atlas, {len(lignes) - 1} âges, {d / 'simulation.tsv'}")
+    return 0
+
+
+def piale_mesuree(m, travail, age):
+    """Surface piale de l'atlas à `age` pour les mesures de plissement : celle de surfx, ou la surface fournie."""
+    surf = m.get("surfaces", {})
+    if surf.get("fournies") and surf.get("piale"):
+        return source_locale(m, travail) / motif(surf["piale"], age, cote=surf.get("cote", "L"))
+    return pial_atlas(m, travail, age)
+
+
+def epaisseur_atlas(m, travail, age):
+    """Épaisseur moyenne de surfx à `age` (thickness.shape.gii, masque du cortex s'il existe), ou None."""
+    import nibabel as nib
+    import numpy as np
+    p = pial_atlas(m, travail, age)
+    th = p.with_name(p.name.replace("_pial.surf.gii", "_thickness.shape.gii"))
+    if not th.is_file():
+        return None
+    x = nib.load(str(th)).darrays[0].data.astype(float)
+    cx = p.with_name(p.name.replace("_pial.surf.gii", "_cortex.shape.gii"))
+    if cx.is_file():
+        c = nib.load(str(cx)).darrays[0].data > 0.5
+        if c.shape == x.shape and c.any():
+            x = x[c]
+    return float(x.mean())
+
+
+def mesure_plissement(m, travail, passe=1):
+    """Mesures de plissement uniformes (tools/plissement.py, E143) des surfaces piales de l'atlas à chaque âge et, s'il y en
+    a une, de la simulation de la passe (sortie au temps normalisé le plus proche de chaque âge) : mesures/plissement.tsv,
+    une ligne par (âge, source atlas|simulation, variante = label du run). Les lignes de l'atlas déjà mesurées (même
+    fichier, même rééchantillonnage : remesh si le binaire gyroxide est là, sinon loop) sont reprises ; celles de la variante
+    courante remplacées."""
+    sys.path.insert(0, str(ROOT / "tools"))
+    import plissement as pl
+    d = dossier_jeu(m, travail)
+    out = d / "mesures" / "plissement.tsv"
+    anciennes = pl.lire(out)
+    exe, gx, jeu = pl.surfx_exe(), pl.gyroxide_exe(), m["jeu"]["nom"]
+    methode = "remesh" if gx else "loop"
+    lignes = []
+    for a in m["temps"]["ages"]:
+        p = piale_mesuree(m, travail, a)
+        fichier = str(p.relative_to(d)) if p.is_relative_to(d) else str(p)
+        deja = [r for r in anciennes if r["source"] == "atlas" and r["fichier"] == fichier
+                and r.get("reechantillonnage") == methode]
+        if deja:
+            lignes.append(deja[0])
+        elif p.is_file():
+            v, f = pl.lire_gii(p)
+            lignes.append(pl.ligne(jeu, a, round(temps_normalise(m, a), 4), "atlas", "", fichier,
+                                   pl.mesures(v, f, epaisseur=epaisseur_atlas(m, travail, a), surfx=exe,
+                                             remesh=gx)))
+    variante = ""
+    seq = run_dir(m, travail, passe) / "sequence.tsv" if m.get("simulation", {}).get("label") else None
+    if seq is not None and seq.is_file():
+        variante = label_passe(m, passe)
+        with open(seq) as fh:
+            sorties = [(float(r["time"]), r["file"]) for r in csv.DictReader(fh, delimiter="\t")]
+        for a in m["temps"]["ages"]:
+            t = temps_normalise(m, a)
+            ts, f_ = min(sorties, key=lambda x: abs(x[0] - t))
+            p = seq.parent / f_
+            if abs(ts - t) > 0.02 or not p.is_file():
+                continue
+            v, f = pl.lire_gii(p)
+            lignes.append(pl.ligne(jeu, a, round(t, 4), "simulation", variante, str(p.relative_to(d)),
+                                   pl.mesures(v, f, surfx=exe, remesh=gx)))
+    gardees = [r for r in anciennes if r["source"] == "simulation" and r["variante"] != variante]
+    tout = pl.completer_a0([r for r in lignes if r["source"] == "atlas"]) + pl.completer_a0(gardees)
+    tout += pl.completer_a0([r for r in lignes if r["source"] == "simulation"])
+    pl.ecrire(out, tout)
+    print(f"measure : plissement, {len(tout)} lignes ({len(lignes)} de ce passage), {out}")
     return 0
 
 
@@ -762,6 +837,7 @@ def report(m, travail, envoi=False):
                       + "\t".join(vals) + f"\t{verdict_age(age)}")
     (d / "rapport.tsv").write_text("\n".join(lignes) + "\n")
     print(f"report : {len(cartes)} lignes, {d / 'rapport.tsv'}")
+    rapport_plissement(m, d)
     if qcl:
         r = bench_qc.resume(qcl)
         bench_qc.ecrire_resume(r, d / "qc" / "resume.tsv", m["jeu"]["nom"])
@@ -779,6 +855,36 @@ def report(m, travail, envoi=False):
         subprocess.run(["rclone", "copy", str(d), dest, "--exclude", "source/**"], check=True)
         print(f"report : envoyé dans {dest}")
     return 0
+
+
+PLISSEMENT = ["aire_mm2", "rapport_aire_a0", "gi", "indice_av", "prof_p95_p5_mm", "part_aire_sillon", "bande_1_2",
+              "bande_2_4", "bande_4_8", "bande_8_16", "H_et", "K_et"]
+
+
+def rapport_plissement(m, d):
+    """rapport_plissement.tsv : à chaque âge et pour chaque variante simulée, rapport simulation / atlas des mesures de
+    plissement uniformes (mesures/plissement.tsv) ; rien sans ce fichier."""
+    sys.path.insert(0, str(ROOT / "tools"))
+    import plissement as pl
+    lignes = pl.lire(d / "mesures" / "plissement.tsv")
+    if not lignes:
+        return
+    atlas = {r["age"]: r for r in lignes if r["source"] == "atlas"}
+    out = ["jeu\tage\tt\tvariante\t" + "\t".join(PLISSEMENT)]
+    for r in lignes:
+        a = atlas.get(r["age"])
+        if r["source"] != "simulation" or a is None:
+            continue
+        vals = []
+        for c in PLISSEMENT:
+            try:
+                vals.append(f"{float(r[c]) / float(a[c]):.4g}")
+            except (ValueError, ZeroDivisionError, TypeError):
+                vals.append("")
+        out.append(f"{m['jeu']['nom']}\t{r['age']}\t{r['t']}\t{r['variante']}\t" + "\t".join(vals))
+    (d / "rapport_plissement.tsv").write_text("\n".join(out) + "\n")
+    print(f"report : plissement, {len(atlas)} âges de l'atlas, {len(out) - 1} lignes simulation / atlas, "
+          f"{d / 'rapport_plissement.tsv'}")
 
 
 def main(argv=None):
