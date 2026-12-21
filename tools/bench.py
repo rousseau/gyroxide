@@ -2,7 +2,7 @@
 """Benchmark de gyroxide : une chaîne unique pour tous les jeux (atlas dHCP, CRL, macaque, furet, Babofet…), décrite par un
 manifeste TOML par jeu (benchmarks/<jeu>.toml ; spécification : docs/benchmark.md). `gyroxide bench` appelle ce script.
 
-    python3 tools/bench.py <manifeste.toml> [--etapes plan,fetch,bids,surfaces,mesh,simulate,measure,report]
+    python3 tools/bench.py <manifeste.toml> [--etapes plan,fetch,bids,surfaces,mesh,simulate,measure,qc,report]
         [--travail <dossier>] [--machine pgx] [--envoi]
     python3 tools/bench.py --verifier benchmarks/*.toml
 
@@ -20,7 +20,10 @@ manifeste TOML par jeu (benchmarks/<jeu>.toml ; spécification : docs/benchmark.
             correspondance de sommets ; `cible = "atlas_dhcp"` ; contrôle des surfaces contre `surfaces.controle`, ICP rigide,
             controle.tsv) ; comparées à la référence du manifeste s'il y en a une
   caler     calage de la loi après la passe n : (1 + a_k) x sqrt(A_atlas / A_sim) à chaque âge ; cale.ok sous 5 % d'écart
-  report    tableau TSV par âge (<travail>/<jeu>/rapport.tsv) ; --envoi copie <travail>/<jeu> (hors source) sur Garage
+  qc        bilan qualité (tools/bench_qc.py) : <travail>/<jeu>/qc/qc.tsv, un verdict OK/ALERTE/ECHEC par contrôle et par
+            étape (segmentation, surfaces, maillage, calage, simulation), qc/resume.tsv, qc/planche.png
+  report    tableau TSV par âge (<travail>/<jeu>/rapport.tsv, colonne qc : pire verdict de l'âge) et résumé du bilan
+            qualité ; --envoi copie <travail>/<jeu> (hors source) sur Garage
 
 Temps : t = (âge - âge_0) / (âge_1 - âge_0), âge_0 et âge_1 les bornes `temps.debut`, `temps.fin` du manifeste, dans l'unité
 du jeu (SG, JG jours de gestation, JPN jours postnatals) ; pour dHCP (SG 21 à 36), c'est t = (SG - 21) / 15 de la chaîne.
@@ -41,7 +44,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 UNITES = {"SG": "semaines de gestation", "JG": "jours de gestation", "JPN": "jours postnatals"}
-ETAPES = ["plan", "fetch", "bids", "surfaces", "mesh", "simulate", "executer", "measure", "caler", "report"]
+ETAPES = ["plan", "fetch", "bids", "surfaces", "mesh", "simulate", "executer", "measure", "caler", "qc", "report"]
 STATUTS = {"valide", "brouillon"}
 # Cible des tables de labels : la segmentation d'entrée de `surfx run --bids` (BOUNTI-19, table `bounti19` de
 # surfoxide-mask), `derivatives/medx-bounti/sub-X/ses-Y/anat/sub-X_ses-Y_desc-bounti_dseg.nii.gz`. Une classe latéralisée
@@ -511,7 +514,14 @@ def executer(m, travail, passe):
     if (st.parent).is_dir():
         shutil.rmtree(st.parent)  # passe interrompue : on la refait
     print("executer : " + " ".join(args), flush=True)
-    return subprocess.run(args).returncode
+    # sortie de gyroxide recopiée dans journaux/run-<label>.log : diagnostics finaux (éléments retournés) pour l'étape qc
+    (dossier_jeu(m, travail) / "journaux").mkdir(parents=True, exist_ok=True)
+    with open(dossier_jeu(m, travail) / "journaux" / f"run-{label_passe(m, passe)}.log", "w") as log:
+        proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+        for ln in proc.stdout:
+            sys.stdout.write(ln)
+            log.write(ln)
+        return proc.wait()
 
 
 def lire_loi(path):
@@ -583,6 +593,14 @@ def mesh(m, travail):
         if r:
             print(f"mesh : échec {r} : {c}")
             return 1
+    # qualité du maillage de départ (lue par l'étape qc) : <maillage>_qualite.json, à côté du .vtu nettoyé
+    sys.path.insert(0, str(ROOT / "tools"))
+    import bench_qc
+    vtu = Path(shlex.split(cmds[-1])[-1])
+    a0, cote = m.get("maillage", {}).get("depart", m["temps"]["ages"][0]), m.get("surfaces", {}).get("cote", "L")
+    rap = bench_qc.rapport_surfx(dossier_jeu(m, travail), participant(m), a0, cote)[1]
+    ep = json.loads(rap.read_text()).get("mean_thickness") if rap.is_file() else None
+    print(f"mesh : qualité {bench_qc.ecrire_qualite(vtu, ep)}")
     return 0
 
 
@@ -719,17 +737,43 @@ def valeur(metrics, chemin):
 
 
 def report(m, travail, envoi=False):
+    """rapport.tsv par âge (scorecards de mesures/), avec la colonne qc : pire verdict du bilan qualité à cet âge, ou des
+    contrôles globaux du jeu (maillage, calage, simulation) s'il est pire ; puis le résumé du bilan qualité, ECHEC listés."""
+    sys.path.insert(0, str(ROOT / "tools"))
+    import bench_qc
     d = dossier_jeu(m, travail)
+    qc_tsv = d / "qc" / "qc.tsv"
+    qcl = bench_qc.lire_tsv(qc_tsv) if qc_tsv.is_file() else []
+    pire = bench_qc.pire_par_age(qcl)
+
+    def verdict_age(age):
+        if not qcl:
+            return ""
+        v = [pire.get(str(age), "OK"), pire.get("", "OK")]
+        return max(v, key=bench_qc.RANG.get)
+
     cartes = sorted((d / "mesures").glob("*.json")) if (d / "mesures").is_dir() else []
-    lignes = ["jeu\tunite\tage\tt\tlabel\t" + "\t".join(".".join(c) for c in COLONNES)]
+    lignes = ["jeu\tunite\tage\tt\tlabel\t" + "\t".join(".".join(c) for c in COLONNES) + "\tqc"]
     for f in cartes:
         c = json.loads(f.read_text())
         age = c.get("week", c.get("age"))
         vals = ["" if (x := valeur(c["metrics"], col)) is None else f"{x:.6g}" for col in COLONNES]
         lignes.append(f"{m['jeu']['nom']}\t{m['temps']['unite']}\t{age}\t{temps_normalise(m, age):.4f}\t{c.get('label', '')}\t"
-                      + "\t".join(vals))
+                      + "\t".join(vals) + f"\t{verdict_age(age)}")
     (d / "rapport.tsv").write_text("\n".join(lignes) + "\n")
     print(f"report : {len(cartes)} lignes, {d / 'rapport.tsv'}")
+    if qcl:
+        r = bench_qc.resume(qcl)
+        bench_qc.ecrire_resume(r, d / "qc" / "resume.tsv", m["jeu"]["nom"])
+        print(f"report : bilan qualité {bench_qc.texte_resume(r)} ("
+              + ", ".join(f"{e} {'ECHEC' if c['ECHEC'] else 'ALERTE' if c['ALERTE'] else 'OK' if c['OK'] else '-'}"
+                          for e, c in r.items()) + ")")
+        for ln in qcl:
+            if ln["verdict"] == "ECHEC":
+                print(f"report : ECHEC {ln['etape']} {ln['critere']} âge {ln['age'] or '-'} : {ln['valeur']} "
+                      f"(seuil {ln['seuil']}) {ln['source']}")
+    else:
+        print("report : pas de bilan qualité (étape qc)")
     if envoi:
         dest = f"garage:dev-oxide/bench/{m['jeu']['nom']}"
         subprocess.run(["rclone", "copy", str(d), dest, "--exclude", "source/**"], check=True)
@@ -756,6 +800,7 @@ def main(argv=None):
     ap.add_argument("--resolution", type=float, help="sensibilité au maillage : arêtes surfx de l'âge de départ en mm "
                     "(sorties sous <jeu>/res-<e>, run <label>r<e>) ; loi courante (ou de la variante)")
     ap.add_argument("--passe", type=int, default=1, help="passe de calage (executer, measure, caler ; run-<label>p<n>)")
+    ap.add_argument("--sans-planche", action="store_true", help="qc : sans la planche visuelle (qc/planche.png)")
     ap.add_argument("--nom", action="store_true", help="affiche le nom du jeu de chaque manifeste et s'arrête")
     args = ap.parse_args(argv)
     try:
@@ -812,6 +857,13 @@ def main(argv=None):
                 rc |= measure(m, args.travail, args.passe)
             elif e == "caler":
                 caler(m, args.travail, args.passe)
+            elif e == "qc":
+                sys.path.insert(0, str(ROOT / "tools"))
+                import bench_qc
+                try:
+                    bench_qc.qc(m, args.travail, planche_png=not args.sans_planche)
+                except Exception as exc:  # le bilan ne doit pas arrêter une chaîne de calage (tools/bench_calage.sh)
+                    print(f"qc : bilan interrompu ({type(exc).__name__}: {exc})")
             elif e == "report":
                 rc |= report(m, args.travail, args.envoi)
     return rc

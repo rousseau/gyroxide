@@ -10,7 +10,7 @@ Un **manifeste TOML par jeu** (`benchmarks/<jeu>.toml`) décrit tout ce qui chan
 `gyroxide bench <manifeste>` (script `tools/bench.py`), fait le reste, à l'identique pour tous :
 
 ```
-fetch -> bids -> surfaces -> mesh -> simulate -> measure -> report
+fetch -> bids -> surfaces -> mesh -> simulate -> measure -> qc -> report
 ```
 
 | étape | ce qu'elle fait | état (E130) |
@@ -22,7 +22,8 @@ fetch -> bids -> surfaces -> mesh -> simulate -> measure -> report
 | `mesh` | `gyroxide mesh` + `clean` à l'âge de départ (`maillage.depart`) | fait (E131) |
 | `simulate` | commande `bin/lance` de la simulation (jamais exécutée par le benchmark) | commande affichée |
 | `measure` | scorecard de `gyroxide eval` par âge ; ligne de référence ; comparaison à une référence ; `cible = "atlas_dhcp"` : surfaces du jeu contre l'atlas dHCP de la même semaine (grandeurs intrinsèques) | fait (dHCP, CRL) |
-| `report` | `rapport.tsv` par jeu et âge ; `--envoi` : copie sur `garage:dev-oxide/bench/<jeu>/` | fait |
+| `qc` | bilan qualité : `qc/qc.tsv` (un verdict OK, ALERTE ou ECHEC par contrôle), `qc/resume.tsv`, `qc/planche.png` | fait (E142) |
+| `report` | `rapport.tsv` par jeu et âge (colonne `qc`), résumé du bilan qualité ; `--envoi` : copie sur `garage:dev-oxide/bench/<jeu>/` | fait |
 
 `surfaces` et `mesh` s'exécutent depuis E131 (surfx : `$SURFX`, PATH ou le clone de la suite ; gyroxide : `$GYROXIDE` ou
 `target/release`). `simulate` ne fait qu'afficher sa commande. Une simulation est
@@ -275,6 +276,50 @@ Rapports simulation / atlas à l'âge intermédiaire et au dernier âge ; « cal
 Meilleure épaisseur : ×1 pour le macaque ONPRC et Babofet (ils suivent déjà l'atlas une fois l'aire calée), ×1,25 pour rhesus-fetal,
 ×1,5 pour le furet ; pour le CRL, entre ×1 et ×1,5 (×1,25 à essayer). Une couche plus épaisse augmente aussi l'aire finale :
 l'épaisseur retenue doit être recalée (`tools/bench_calage.sh <manifeste> 3 h<f>`, calage de la loi de la variante).
+
+## Bilan qualité (E142)
+
+`gyroxide bench <manifeste> --etapes qc` (`tools/bench_qc.py`) relit les sorties déjà écrites du jeu, sans rien recalculer de
+long, et écrit `<travail>/<jeu>/qc/qc.tsv`, une ligne par contrôle :
+
+| colonne | contenu |
+|---|---|
+| `jeu`, `age` | âge vide : contrôle global au jeu (maillage de départ, calage, simulation) |
+| `etape` | `segmentation`, `surfaces`, `maillage`, `calage`, `simulation` |
+| `critere` | nom du contrôle ; entre crochets, la variante, la résolution ou le run concernés (`ecart_aire[r02]`, `etat[completp2]`) |
+| `valeur`, `seuil` | la grandeur lue et ce qui est attendu |
+| `verdict` | `OK`, `ALERTE` (à regarder) ou `ECHEC` (sortie invalide) |
+| `source` | fichier lu, relatif au dossier du jeu (ou chemin absolu d'un journal de calcul) |
+
+Contrôles et seuils :
+
+| étape | contrôle | ALERTE | ECHEC |
+|---|---|---|---|
+| segmentation | labels BOUNTI-19 attendus d'après la table `[labels]` du manifeste, présents à chaque âge | label absent ou inattendu | cortex ou substance blanche absents |
+| | volume de chaque label (mL) ; volume cortex + substance blanche | baisse de plus de 1 % d'un âge au suivant | |
+| | contrôle de segmentation de surfx (`segmentation.suspect` du rapport ; valeur : part du contact cortex / fond) | suspect | |
+| surfaces | surfoxide-check (rapport de surfx) sur la piale et la blanche : fermée, 2-variété, une composante, genre 0, sans auto-intersection | face dégénérée | l'un des autres |
+| | paire (check_pair) : blanche dans la piale, sans intersection, distance minimale ≥ épaisseur minimale de surfx | distance minimale | blanche hors de la piale, intersection |
+| | distance moyenne à la segmentation (`desc-surfqc.tsv`) ; écart médian à la surface livrée (`controle.tsv`) | au-delà d'un voxel | |
+| | surfaces fournies (dHCP) : topologie recomptée (auto-intersections non vérifiées : ALERTE) | | |
+| maillage | `<maillage>_qualite.json` du maillage de départ (et de chaque `res-<e>`), écrit par `--etapes mesh` ou à défaut par le QC (`tools/mesh_quality.py --json`) : tétraèdres retournés, volume minimal | | retourné, volume ≤ 0 |
+| | part des dièdres < 5° et < 10°, rayon circonscrit / arête la plus courte (99e centile), tétraèdres plats (hauteur < 5 % de la plus longue arête), tétraèdres dans l'épaisseur du cortex (épaisseur moyenne de surfx / arête équivalente, médiane) | > 1 %, > 5 %, > 2, > 0,1 %, < 2 | |
+| calage | par loi (`simulation`, `simulation-<variante>`) : écart d'aire atlas / simulation à chaque âge, dernière passe ; `cale.ok` ; nombre de passes | écart ≥ 5 % ; pas de `cale.ok` | écart ≥ 20 % après au moins 2 passes |
+| simulation | par run `run-<simulation.label>*` : `status.json` « done », valeurs NaN ou infinies dans `sequence.tsv`, temps final, dernière sortie présente | en cours ; t final < 0,999 ; diagnostics non journalisés | autre état ; NaN ; sortie absente |
+| | éléments retournés et énergies à la dernière ligne du tableau de `gyroxide run` (`run.log` du run, sinon `journaux/run-<label>.log`, écrit désormais par `--etapes executer`, sinon le journal du calcul de `bin/lance`, `$OXIDE_CALCULS`, défaut `~/calculs`) | | éléments retournés > 0 |
+
+`qc/resume.tsv` compte les verdicts par étape ; `qc/planche.png` montre, par âge, une coupe coronale et axiale de la
+segmentation et la piale vue de côté (couleur : profondeur sulcale de surfx), titre coloré par le pire verdict de l'âge
+(`--sans-planche` pour s'en passer). `report` ajoute à `rapport.tsv` la colonne `qc` (pire verdict de l'âge, ou des contrôles
+globaux s'ils sont pires), imprime le résumé et chaque ECHEC. `tools/bench_calage.sh` enchaîne `measure,caler,qc,report` à
+chaque passe ; une erreur du bilan n'arrête pas la chaîne. Résumé d'un qc.tsv existant : `python3 tools/bench_qc.py <qc.tsv>`.
+
+Essai en lecture (21 décembre 2026, PGX, copies dans /tmp des sorties de `~/scratch/oxide-bench-jeux`) :
+
+| jeu | contrôles | OK | ALERTE | ECHEC | ce que montrent les ECHEC et ALERTE |
+|---|---|---|---|---|---|
+| macaque ONPRC | 352 | 334 | 16 | 2 | éléments retournés en fin de run : 122 (`completr02tr`, arêtes de 0,2 mm), 4 (`completr03`) ; calage non atteint pour r025 et r03 (une passe) ; tétraèdres plats (res-0.2), 2,0 tétraèdres dans l'épaisseur (res-0.45) ; diagnostics du run `complet` du 15 décembre non retrouvés |
+| CRL | 889 | 875 | 1 | 13 | segmentation, surfaces, maillage et calage OK ; 20 à 145 éléments retournés à t ≈ 1 dans tous les runs dont le journal est retrouvé (dont 145 pour `completh175a10r035p2`, la loi calée à 0,35 mm) |
 
 ## Reste à faire
 

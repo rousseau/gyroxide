@@ -26,7 +26,7 @@ fi
 for p in $(seq 1 "$N"); do
     echo "== $(date -u +%FT%TZ) $J ${V:-loi du jeu} passe $p"
     python3 tools/bench.py "$M" "${VA[@]}" --passe "$p" --etapes executer || exit 4
-    python3 tools/bench.py "$M" "${VA[@]}" --passe "$p" --etapes measure,caler,report --envoi || exit 5
+    python3 tools/bench.py "$M" "${VA[@]}" --passe "$p" --etapes measure,caler,qc,report --envoi || exit 5
     if [ -f "$W/$J/$OK" ]; then
         echo "== $(date -u +%FT%TZ) $J ${V:-} calé : $(cat "$W/$J/$OK")"
         exit 0
