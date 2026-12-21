@@ -200,15 +200,20 @@ class Calage(unittest.TestCase):
 
     def test_resolution_commande(self):
         import tempfile
+        import contextlib
+        import io
         from unittest import mock
         m = bench.lire(ROOT / "benchmarks/crl.toml")
         m["_resolution"] = 0.25
         with tempfile.TemporaryDirectory() as d, mock.patch.object(bench, "maillage_resolution", return_value=0), \
                 mock.patch.object(bench, "config_simulation"), mock.patch.object(bench, "gyroxide_exe", return_value="/bin/g"), \
-                mock.patch.object(bench.subprocess, "run") as run:
-            run.return_value.returncode = 0
+                mock.patch.object(bench.subprocess, "Popen") as run, contextlib.redirect_stdout(io.StringIO()):
+            run.return_value.stdout = iter(["     9    1.0000   1e-4   2e0   6.3   0.8   0.8   1.8      0   1.1s\n"])
+            run.return_value.wait.return_value = 0
             self.assertEqual(bench.executer(m, d, 1), 0)
             args = run.call_args[0][0]
+            # sortie de gyroxide recopiée pour l'étape qc
+            self.assertIn("1.0000", (Path(d) / "crl" / "journaux" / "run-completr025.log").read_text())
         self.assertEqual(args[0], "/bin/g")
         self.assertEqual(args[args.index("--label") + 1], "completr025")
         self.assertTrue(args[args.index("--output-dir") + 1].endswith("crl/res-0.25"))
