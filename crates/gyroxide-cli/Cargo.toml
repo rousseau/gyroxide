@@ -41,5 +41,9 @@ name = "ad_bench"
 required-features = ["wgpu", "autodiff"]
 
 [[example]]
+name = "adjoint_dyn"
+required-features = ["wgpu", "autodiff"]
+
+[[example]]
 name = "adjoint_week"
 required-features = ["wgpu", "autodiff"]

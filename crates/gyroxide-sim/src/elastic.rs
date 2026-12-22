@@ -7,6 +7,19 @@ use crate::setup::Precomputed;
 use burn::tensor::Tensor;
 use gyroxide_model::Material;
 
+/// Branches of the constitutive law evaluated by `forces_impl`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Branches {
+    /// Regular (neo-Hookean) branch only, for reverse-mode differentiation away from inverted elements.
+    Regular,
+    /// Both branches, selected per element (the dynamics).
+    All,
+    /// Both branches, each evaluated on inputs replaced where it is not selected (identity for the regular
+    /// branch, a fixed well-separated stretch for the inverted one), so that reverse mode gets no NaN from
+    /// the unselected branch. Same values as `All`.
+    AllSafe,
+}
+
 /// What one evaluation of the elastic forces produces.
 pub struct ElasticOutput {
     /// Assembled nodal forces [N].
@@ -109,7 +122,7 @@ pub fn forces_with(
         None,
         thickness,
         with_energy,
-        false,
+        Branches::All,
     )
 }
 
@@ -134,7 +147,7 @@ pub fn forces_tensor(
         None,
         thickness,
         with_energy,
-        false,
+        Branches::All,
     )
 }
 
@@ -151,7 +164,50 @@ pub fn forces_regular(
     core: Option<&M3>,
     radial: Option<&T1>,
 ) -> V3 {
-    forces_impl(pre, mat, x, growth, None, core, radial, thickness, false, true).force
+    forces_impl(
+        pre,
+        mat,
+        x,
+        growth,
+        None,
+        core,
+        radial,
+        thickness,
+        false,
+        Branches::Regular,
+    )
+    .force
+}
+
+/// Forces like [`forces_regular`] (`regular_only`) or with every branch, with the whole output: the grown reference nodal volumes `vn0`
+/// (lumped masses / rho) are needed to differentiate one step of the dynamics (examples/adjoint_dyn.rs).
+#[allow(clippy::too_many_arguments)]
+pub fn forces_regular_out(
+    pre: &Precomputed,
+    mat: &Material,
+    x: &V3,
+    growth: &T1,
+    thickness: &Thickness,
+    core: Option<&M3>,
+    radial: Option<&T1>,
+    regular_only: bool,
+) -> ElasticOutput {
+    forces_impl(
+        pre,
+        mat,
+        x,
+        growth,
+        None,
+        core,
+        radial,
+        thickness,
+        false,
+        if regular_only {
+            Branches::Regular
+        } else {
+            Branches::AllSafe
+        },
+    )
 }
 
 /// Elastic forces with every growth term: tangential growth (scalar `growth_prev` along
@@ -179,7 +235,7 @@ pub fn forces_full(
         radial,
         thickness,
         with_energy,
-        false,
+        Branches::All,
     )
 }
 
@@ -287,8 +343,9 @@ fn forces_impl(
     radial: Option<&T1>,
     thickness: &Thickness,
     with_energy: bool,
-    regular_only: bool,
+    mode: Branches,
 ) -> ElasticOutput {
+    let regular_only = mode == Branches::Regular;
     let nt = pre.n_tets;
     let device = x.x.device();
 
@@ -371,7 +428,33 @@ fn forces_impl(
     let regular = lambda_min
         .greater_equal_elem(mat.eps * mat.eps)
         .bool_and(j.clone().greater_elem(0.0));
-    let p = p_inv.where_(&regular, &p_reg);
+    let p = if mode == Branches::AllSafe {
+        // Regular branch on F where selected, I elsewhere; inverted branch on F where selected, diag(0.7, 1, 1.3)
+        // elsewhere: the unselected branch sees finite, non-degenerate inputs.
+        let irr = regular.clone().bool_not();
+        let f_r = f.where_(&irr, &eye);
+        let j_r = f_r.det();
+        let b_r = f_r.matmul(&f_r.transpose());
+        let tr_r = b_r.trace();
+        let kja_r = (ja.clone() - 1.0) * (mat.bulk * (1.0 - beta)) + (j_r.clone() - 1.0) * (mat.bulk * beta);
+        let coef_r = mu.clone() / (j_r.clone() * pow23(j_r));
+        let sig_r = b_r
+            .sub(&eye.mul_s(&(tr_r / 3.0)))
+            .mul_s(&coef_r)
+            .add(&eye.mul_s(&kja_r));
+        let p_reg_r = sig_r.matmul(&f_r.adjugate().transpose());
+        let mut dsafe = eye.clone();
+        dsafe.m[0][0] = eye.m[0][0].clone() * 0.7;
+        dsafe.m[2][2] = eye.m[2][2].clone() * 1.3;
+        let f_i = f.where_(&regular, &dsafe);
+        let j_i = f_i.det();
+        let kja_i = (ja.clone() - 1.0) * (mat.bulk * (1.0 - beta)) + (j_i.clone() - 1.0) * (mat.bulk * beta);
+        let eig_i = sym_eigen(&f_i.transpose().matmul(&f_i));
+        let (p_inv_i, _, _) = inverted_branch(&f_i, &j_i, &eig_i, &mu, &kja_i, mat);
+        p_inv_i.where_(&regular, &p_reg_r)
+    } else {
+        p_inv.where_(&regular, &p_reg)
+    };
 
     let force = nodal_forces(pre, &ar, &p);
 
