@@ -319,6 +319,9 @@ fn vjp_split(ad: &mut Simulation, x: &V3, s: &T1, t: f64, mu: &V3, nonel: &V3, h
     let ja = mean4(&(vn.clone() / vn0.clone()));
     // Branche inverse (coûteuse en arrière) seulement s'il y a des éléments hors de la branche régulière.
     let n_irr = n_irregular_split(pre, &mat, &xs, s, &th, core.as_ref(), radial.as_ref());
+    if n_irr > 0 && std::env::var("ADJ_DEBUG").is_ok() {
+        eprintln!("    t = {t:.6} : {n_irr} éléments hors branche régulière");
+    }
     let au = |t: &T1| t.clone().autodiff();
     let leaf = |v: &V3| V3 {
         x: v.x.clone().autodiff().require_grad(),
@@ -652,6 +655,47 @@ fn main() {
     let (xn, cks) = forward(&mut r, &x0, &v0, n, every);
     let (l0, gxn) = lo.eval(&xn);
     println!("avant : {:.1} s, perte {l0:.6e}", tf.elapsed().as_secs_f64());
+    if std::env::var("ADJ_LIN").is_ok() {
+        // Linéarité de la dynamique en l'état de départ : écart final / eps, et dL/deps par différences centrées.
+        let d: Rows = (0..n_nodes)
+            .map(|i| {
+                let p = x0[i];
+                [(7.0 * p[1]).sin(), (5.0 * p[2]).sin(), (6.0 * p[0]).sin()]
+            })
+            .collect();
+        let nd = dot(&d, &d).sqrt();
+        let (xr, _) = forward(&mut r, &x0, &v0, n, 0);
+        let rep: f64 = xr
+            .iter()
+            .zip(&xn)
+            .map(|(a, b)| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>())
+            .sum();
+        println!("répétition sans perturbation : |dx| {:.3e}", rep.sqrt());
+        for eps in [1e-7, 1e-6, 1e-5, 1e-4, 1e-3] {
+            let mut lf = [0.0; 2];
+            let mut dx = 0.0;
+            for (k, sg) in [1.0, -1.0].iter().enumerate() {
+                let mut xp = x0.clone();
+                axpy(&mut xp, sg * eps, &d);
+                let (xe, _) = forward(&mut r, &xp, &v0, n, 0);
+                lf[k] = lo.eval(&xe).0;
+                if k == 0 {
+                    dx = xe
+                        .iter()
+                        .zip(&xn)
+                        .map(|(a, b)| (0..3).map(|j| (a[j] - b[j]).powi(2)).sum::<f64>())
+                        .sum::<f64>()
+                        .sqrt();
+                }
+            }
+            println!(
+                "eps {eps:.0e} : amplification |dx_fin| / |dx_0| {:.3e}, dL/deps {:.6e}",
+                dx / (eps * nd),
+                (lf[0] - lf[1]) / (2.0 * eps)
+            );
+        }
+        return;
+    }
 
     // Arrière.
     let tb = Instant::now();
@@ -699,7 +743,16 @@ fn main() {
             }
             let tq = Instant::now();
             let w = mu.mul(&vn0.recip());
-            let gc_ = vjp_contact_dev(&r.sim, x, &w);
+            // Dérivée en x du contact et du plan médian : laissée de côté par défaut. Au pas de temps de la chaîne, le
+            // contact rend la dynamique instable à très petite échelle (perturbation de 1e-7 amplifiée 150 fois sur
+            // 4 000 pas, contractante au-dessus de 1e-4) : l'adjoint exact suit cette instabilité (x 1 500) et contredit
+            // les différences finies à l'échelle utile ; sans ce terme, écart de 7 % en x0 et 0,8 % en croissance
+            // (120 -> 126 j, Bibi gauche). ADJ_CONTACT=gn : tangente de Gauss-Newton ; fd : différences centrées.
+            let gc_ = match std::env::var("ADJ_CONTACT").as_deref() {
+                Ok("gn") => r.sim.non_elastic_tangent_v(x, &w),
+                Ok("fd") => vjp_contact_dev(&r.sim, x, &w),
+                _ => V3::zeros(n_nodes, &dev),
+            };
             if prof {
                 let _ = scalar(gc_.x.clone().sum());
                 t_ct += tq.elapsed().as_secs_f64();

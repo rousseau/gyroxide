@@ -755,6 +755,37 @@ impl Simulation {
     }
 
     /// Contact and mid-plane forces at `x`, on the device.
+    /// Tangent of the contact, mid-plane and pull forces at `x` along `w` (Gauss-Newton, symmetric: also the
+    /// transpose product), on the device. The contact reflection of the C code is left out (as in the Newton tangent).
+    pub fn non_elastic_tangent_v(&self, x: &V3, w: &V3) -> V3 {
+        let p = &self.params;
+        let (a, k) = (p.dynamics.mesh_spacing, p.material.bulk);
+        let hc = p.repulsive_skin();
+        let mut d = V3::zeros(self.pre.n_nodes, &self.device);
+        if let Some(pairs) = &self.pairs {
+            d = d.add(&contact::penalty_tangent(
+                pairs,
+                x,
+                w,
+                self.pre.n_nodes,
+                hc,
+                p.contact_stiffness(),
+                a,
+            ));
+        }
+        if let Some(mpy) = p.contact.midplane {
+            let (lo, hi) = (&self.pre.midplane_low, &self.pre.midplane_high);
+            d.y = d.y + contact::midplane_tangent(&x.y, &w.y, lo, hi, mpy, hc, k, a, p.contact.midplane_restoring);
+        }
+        if let Some((_, pw)) = &self.pull {
+            d = d.sub(&match &self.pull_normals {
+                None => w.mul(pw),
+                Some(n) => n.mul(&(w.dot(n) * pw.clone())),
+            });
+        }
+        d
+    }
+
     pub fn non_elastic_v(&self, x: &V3) -> V3 {
         self.non_elastic(x)
     }
