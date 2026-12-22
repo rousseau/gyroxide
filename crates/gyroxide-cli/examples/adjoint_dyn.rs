@@ -444,7 +444,9 @@ fn main() {
             d.configure(FloatDType::F64).expect("NdArray en f64");
             d
         }
-        Some(b) => panic!("--backend {b} : wgpu ou ndarray"),
+        #[cfg(feature = "cuda")]
+        Some("cuda") => Device::cuda(0),
+        Some(b) => panic!("--backend {b} : wgpu, cuda (compilé avec --features cuda) ou ndarray"),
     };
     let mesh = netgen::read(&mesh_path).unwrap();
     let n_nodes = mesh.n_nodes();
