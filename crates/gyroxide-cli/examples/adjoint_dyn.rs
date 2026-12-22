@@ -18,14 +18,16 @@
 //! contact sont tenues fixes. Les états sont gardés tous les M pas et chaque tranche est rejouée en remontant.
 //!
 //! Perte : 0,5 somme |x_i - y_i|^2 sur les sommets de surface (cible `prep/target.npy`, unités du maillage).
-//! Sorties : `grad_a.npy` (par sommet de surface, via `prep/owner.npy`), `grad_x0.npy`, `grad_v0.npy`, `loss.json`.
+//! Sorties : `grad_a.npy` (ligne de fin, par sommet de surface, via `prep/owner.npy`), `grad_a_start.npy` (ligne de départ), `grad_x0.npy`, `grad_v0.npy`, `loss.json`.
 //! `--fd eps` vérifie le gradient en a sur une direction lisse ; `--fd-state eps` celui en x0.
 
 use burn::tensor::{Device, DeviceKind, FloatDType};
 use gyroxide_mesh::netgen;
 use gyroxide_model::{NodalTable, Params, Schedule};
-use gyroxide_sim::algebra::{floats, to_f64, V3};
-use gyroxide_sim::elastic::{forces_regular_out, Thickness};
+use gyroxide_sim::algebra::{floats, scalar, to_f64, T1, V3};
+use gyroxide_sim::elastic::{
+    forces_regular_out, gather_nodes, gather_v3, n_irregular_split, tet_forces_split, tet_volumes_split, Thickness,
+};
 use gyroxide_sim::Simulation;
 use gyroxide_validate::npy;
 use std::path::{Path, PathBuf};
@@ -67,7 +69,11 @@ impl Run {
 
     /// Poids de la ligne `knot` dans a(t) (interpolation linéaire entre nœuds de temps).
     fn weight(&self, t: f64) -> f64 {
-        let (k, kn) = (self.knot, &self.knots);
+        self.weight_of(self.knot, t)
+    }
+
+    fn weight_of(&self, k: usize, t: f64) -> f64 {
+        let kn = &self.knots;
         if k == 0 && t <= kn[0] {
             return 1.0;
         }
@@ -97,6 +103,34 @@ fn axpy(y: &mut [[f64; 3]], a: f64, x: &[[f64; 3]]) {
         for d in 0..3 {
             u[d] += a * v[d];
         }
+    }
+}
+
+/// Perte du multiple shooting sur l'état final : w_data/2 |x_surf - y|^2 + w_junction/2 |x - z|^2 (raccord à
+/// l'état de départ z de l'intervalle suivant, tous les nœuds).
+struct Loss {
+    target: Rows,
+    w_data: f64,
+    junction: Option<(Rows, f64)>,
+}
+
+impl Loss {
+    fn eval(&self, x: &[[f64; 3]]) -> (f64, Rows) {
+        let (mut l, mut g) = loss(x, &self.target);
+        l *= self.w_data;
+        for v in g.iter_mut() {
+            *v = v.map(|a| a * self.w_data);
+        }
+        if let Some((z, w)) = &self.junction {
+            for (i, zi) in z.iter().enumerate() {
+                for d in 0..3 {
+                    let e = x[i][d] - zi[d];
+                    l += 0.5 * w * e * e;
+                    g[i][d] += w * e;
+                }
+            }
+        }
+        (l, g)
     }
 }
 
@@ -211,22 +245,165 @@ fn vjp_elastic(
     (gx, gs, vn0)
 }
 
-/// [dN/dx]^T w pour les forces non élastiques (contact, plan médian), symétriques : différences centrées.
-fn vjp_contact(sim: &Simulation, x: &[[f64; 3]], w: &[[f64; 3]]) -> Rows {
-    let nw = dot(w, w).sqrt();
-    if nw == 0.0 {
-        return vec![[0.0; 3]; x.len()];
+/// Version sur le device (sans relecture) de `vjp_elastic` : x, s, mu, nonel sur le device de la simulation ;
+/// renvoie [d(F/Vn0)/dx]^T mu, [d(F/Vn0)/ds]^T mu et Vn0, sur ce device.
+fn vjp_elastic_dev(ad: &mut Simulation, x: &V3, s: &T1, t: f64, mu: &V3, nonel: &V3, h: &T1) -> (V3, T1, T1) {
+    ad.t = t;
+    let xa = V3 {
+        x: x.x.clone().autodiff().require_grad(),
+        y: x.y.clone().autodiff().require_grad(),
+        z: x.z.clone().autodiff().require_grad(),
+    };
+    let st = s.clone().autodiff().require_grad();
+    let h = h.clone().autodiff();
+    let mat = ad.params.material_at(t);
+    let out = forces_regular_out(
+        ad.precomputed(),
+        &mat,
+        &xa,
+        &st,
+        &Thickness::PerTet(h),
+        ad.core_growth().as_ref(),
+        ad.radial_growth().as_ref(),
+        false,
+    );
+    let (mv, ne) = (mu.clone(), nonel.clone());
+    let au = |t: &T1| t.clone().autodiff();
+    let inv = out.vn0.clone().recip();
+    let l = ((out.force.x.clone() + au(&ne.x)) * au(&mv.x) * inv.clone()).sum()
+        + ((out.force.y.clone() + au(&ne.y)) * au(&mv.y) * inv.clone()).sum()
+        + ((out.force.z.clone() + au(&ne.z)) * au(&mv.z) * inv).sum();
+    let vn0 = out.vn0.clone().detach().inner();
+    let prof = std::env::var("ADJ_PROF").is_ok();
+    let tq = Instant::now();
+    if prof {
+        let _ = scalar(l.clone().inner());
+        eprintln!("    avant autodiff {:.2} s", tq.elapsed().as_secs_f64());
+    }
+    let tq = Instant::now();
+    let grads = l.backward();
+    if prof {
+        let _ = scalar(st.grad(&grads).unwrap().inner().sum());
+        eprintln!("    backward {:.2} s", tq.elapsed().as_secs_f64());
+    }
+    let clean = |t: T1| {
+        let t = t.inner();
+        let bad = t.clone().is_nan().bool_or(t.clone().is_inf());
+        t.mask_fill(bad, 0.0)
+    };
+    let gx = V3 {
+        x: clean(xa.x.grad(&grads).expect("gradient en x")),
+        y: clean(xa.y.grad(&grads).expect("gradient en x")),
+        z: clean(xa.z.grad(&grads).expect("gradient en x")),
+    };
+    (gx, clean(st.grad(&grads).expect("gradient en s")), vn0)
+}
+
+/// Même produit que `vjp_elastic_dev`, sans select ni gather dans le graphe d'autodiff : les rassemblements
+/// tétraèdres -> nœuds (Vn0, Vn, forces) et nœuds -> tétraèdres (positions, Ja) sont dérivés à la main, par des gathers
+/// (la transposée d'un gather par la table ELL est un select par les sommets des tétraèdres, et inversement).
+fn vjp_split(ad: &mut Simulation, x: &V3, s: &T1, t: f64, mu: &V3, nonel: &V3, h: &T1) -> (V3, T1, T1) {
+    ad.t = t;
+    let pre = ad.precomputed();
+    let mat = ad.params.material_at(t);
+    let th = Thickness::PerTet(h.clone());
+    let (core, radial) = (ad.core_growth(), ad.radial_growth());
+    let tn = &pre.tet_nodes;
+    let xs: [V3; 4] = std::array::from_fn(|k| x.select(&tn[k]));
+    let sel = |v: &T1, k: usize| v.clone().select(0, tn[k].clone());
+    let mean4 = |v: &T1| (sel(v, 0) + sel(v, 1) + sel(v, 2) + sel(v, 3)) / 4.0;
+    let g4 = |v: &T1| gather_nodes(pre, [v.clone(), v.clone(), v.clone(), v.clone()]);
+    // Valeurs (sans graphe) : volumes nodaux et Ja.
+    let (q0, q) = tet_volumes_split(pre, &mat, &xs, s, &th, core.as_ref(), radial.as_ref());
+    let (vn0, vn) = (g4(&q0), g4(&q));
+    let ja = mean4(&(vn.clone() / vn0.clone()));
+    // Branche inverse (coûteuse en arrière) seulement s'il y a des éléments hors de la branche régulière.
+    let n_irr = n_irregular_split(pre, &mat, &xs, s, &th, core.as_ref(), radial.as_ref());
+    let au = |t: &T1| t.clone().autodiff();
+    let leaf = |v: &V3| V3 {
+        x: v.x.clone().autodiff().require_grad(),
+        y: v.y.clone().autodiff().require_grad(),
+        z: v.z.clone().autodiff().require_grad(),
+    };
+    let clean = |t: T1| {
+        let t = t.inner();
+        let bad = t.clone().is_nan().bool_or(t.clone().is_inf());
+        t.mask_fill(bad, 0.0)
+    };
+    let grad_v3 = |v: &V3, g: &burn::tensor::Gradients| V3 {
+        x: clean(v.x.grad(g).expect("gradient")),
+        y: clean(v.y.grad(g).expect("gradient")),
+        z: clean(v.z.grad(g).expect("gradient")),
+    };
+    // Passe B : contributions des tétraèdres, pondérées par mu / Vn0 de leurs nœuds.
+    let xb: [V3; 4] = std::array::from_fn(|k| leaf(&xs[k]));
+    let sb = s.clone().autodiff().require_grad();
+    let jab = ja.clone().autodiff().require_grad();
+    let hb = au(h);
+    let thb = Thickness::PerTet(hb);
+    let cb = tet_forces_split(
+        pre,
+        &mat,
+        &xb,
+        &sb,
+        &thb,
+        core.as_ref(),
+        radial.as_ref(),
+        &jab,
+        n_irr > 0,
+    );
+    let w = mu.mul(&vn0.clone().recip());
+    let mut lb = None;
+    for (k, ck) in cb.iter().enumerate() {
+        let wk = w.select(&tn[k]);
+        let term = (ck.x.clone() * au(&wk.x) + ck.y.clone() * au(&wk.y) + ck.z.clone() * au(&wk.z)).sum();
+        lb = Some(match lb {
+            None => term,
+            Some(a) => a + term,
+        });
+    }
+    let force = gather_v3(
+        pre,
+        std::array::from_fn(|k| V3 {
+            x: cb[k].x.clone().inner(),
+            y: cb[k].y.clone().inner(),
+            z: cb[k].z.clone().inner(),
+        }),
+    );
+    let gb = lb.unwrap().backward();
+    let gxb: [V3; 4] = std::array::from_fn(|k| grad_v3(&xb[k], &gb));
+    let gsb = clean(sb.grad(&gb).expect("gradient en s"));
+    let gja = clean(jab.grad(&gb).expect("gradient en Ja"));
+    // Rassemblements à la main : Ja = moyenne des Vn/Vn0 des 4 nœuds ; perte = sum mu (F + N) / Vn0.
+    let djn = g4(&(gja / 4.0));
+    let fne = force.add(nonel);
+    let inv0 = vn0.clone().recip();
+    let dvn = djn.clone() * inv0.clone();
+    let dvn0 = -(mu.dot(&fne) + djn * vn.clone()) * inv0.clone() * inv0;
+    // q0, q entrent par les 4 nœuds du tétraèdre.
+    let wq = mean4(&dvn) * 4.0;
+    let wq0 = mean4(&dvn0) * 4.0;
+    let xa: [V3; 4] = std::array::from_fn(|k| leaf(&xs[k]));
+    let sa = s.clone().autodiff().require_grad();
+    let tha = Thickness::PerTet(au(h));
+    let (q0a, qa) = tet_volumes_split(pre, &mat, &xa, &sa, &tha, core.as_ref(), radial.as_ref());
+    let ga = (q0a * au(&wq0) + qa * au(&wq)).sum().backward();
+    let gxa: [V3; 4] = std::array::from_fn(|k| grad_v3(&xa[k], &ga));
+    let gsa = clean(sa.grad(&ga).expect("gradient en s"));
+    let gx = gather_v3(pre, std::array::from_fn(|k| gxb[k].add(&gxa[k])));
+    (gx, gsb + gsa, vn0)
+}
+
+/// [dN/dx]^T w sur le device (différences centrées ; une relecture scalaire pour |w|).
+fn vjp_contact_dev(sim: &Simulation, x: &V3, w: &V3) -> V3 {
+    let nw = scalar(w.dot(w).sum()).sqrt();
+    if nw == 0.0 || !nw.is_finite() {
+        return V3::zeros(x.len(), &sim.device);
     }
     let e = 1e-6 / nw;
-    let mut xp = x.to_vec();
-    axpy(&mut xp, e, w);
-    let mut xm = x.to_vec();
-    axpy(&mut xm, -e, w);
-    let (fp, fm) = (sim.non_elastic_force(&xp), sim.non_elastic_force(&xm));
-    fp.iter()
-        .zip(&fm)
-        .map(|(a, b)| std::array::from_fn(|d| (a[d] - b[d]) / (2.0 * e)))
-        .collect()
+    let fp = sim.non_elastic_v(&x.add(&w.mul_scalar(e)));
+    let fm = sim.non_elastic_v(&x.sub(&w.mul_scalar(e)));
+    fp.sub(&fm).mul_scalar(0.5 / e)
 }
 
 fn main() {
@@ -270,8 +447,15 @@ fn main() {
     let n_nodes = mesh.n_nodes();
     let sim = Simulation::new(mesh.clone(), params.clone(), device.clone()).unwrap();
     let ad = Simulation::new(mesh.clone(), params.clone(), device.autodiff()).unwrap();
-    let x0 = npy::read(ckpt.join("x.npy")).unwrap().rows3().unwrap();
-    let v0 = npy::read(ckpt.join("v.npy")).unwrap().rows3().unwrap();
+    // État de départ : celui du point de reprise, ou --x0 / --v0 (variables du multiple shooting).
+    let x0 = npy::read(opt("--x0").map_or(ckpt.join("x.npy"), PathBuf::from))
+        .unwrap()
+        .rows3()
+        .unwrap();
+    let v0 = npy::read(opt("--v0").map_or(ckpt.join("v.npy"), PathBuf::from))
+        .unwrap()
+        .rows3()
+        .unwrap();
     let st: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(ckpt.join("state.json")).unwrap()).unwrap();
     let t0 = st["t"].as_f64().unwrap();
@@ -297,12 +481,28 @@ fn main() {
             .position(|&k| k > t0 + 1e-9)
             .expect("aucun nœud après le départ"),
     };
+    let owner: Vec<usize> = read(&prep.join("owner.npy")).iter().map(|&v| v as usize).collect();
+    if let Some(p) = opt("--theta") {
+        // Croissance de la ligne `knot` par sommet de surface (non mise à l'échelle), étendue aux nœuds par owner.
+        let th = read(Path::new(&p));
+        for (i, &o) in owner.iter().enumerate() {
+            r.a_rows[r.knot * n_nodes + i] = th[o];
+        }
+    }
     r.set_table(&params);
     let dt = r.sim.dt();
     let (rho, damp) = (params.dynamics.density, params.dynamics.damping);
     let c = 1.0 - dt * damp / rho;
-    let target = npy::read(prep.join("target.npy")).unwrap().rows3().unwrap();
-    let owner: Vec<usize> = read(&prep.join("owner.npy")).iter().map(|&v| v as usize).collect();
+    // Cible : prep/target.npy, ou --target (déjà alignée sur le repère de la simulation, sommets de surface).
+    let target = npy::read(opt("--target").map_or(prep.join("target.npy"), PathBuf::from))
+        .unwrap()
+        .rows3()
+        .unwrap();
+    let lo = Loss {
+        target: target.clone(),
+        w_data: flag("--w-data", 1.0),
+        junction: opt("--junction").map(|p| (npy::read(&p).unwrap().rows3().unwrap(), flag("--w-junction", 1.0))),
+    };
     let n_surf = owner.iter().max().unwrap() + 1;
     let tets: Vec<[u32; 4]> = mesh.tets.clone();
     println!(
@@ -313,6 +513,37 @@ fn main() {
         knots[r.knot]
     );
 
+    if std::env::var("ADJ_MICRO").is_ok() {
+        // Micro-tests du coût de la rétropropagation sur le device.
+        let dev = r.sim.device.clone();
+        let x = r.sim.x.clone();
+        let idx = burn::tensor::Tensor::<1, burn::tensor::Int>::from_data(
+            burn::tensor::TensorData::new(tets.iter().map(|t| t[0] as i32).collect::<Vec<_>>(), [tets.len()]),
+            &dev,
+        );
+        for rep in 0..3 {
+            let xa = x.x.clone().autodiff().require_grad();
+            let tq = Instant::now();
+            let l = (xa.clone().select(0, idx.clone()) * 1.5).sum();
+            let g = l.backward();
+            let _ = scalar(xa.grad(&g).unwrap().inner().sum());
+            eprintln!("select/scatter {rep} : {:.3} s", tq.elapsed().as_secs_f64());
+            let tq = Instant::now();
+            let l = (xa.clone().exp() * xa.clone().sin()).sum();
+            let g = l.backward();
+            let _ = scalar(xa.grad(&g).unwrap().inner().sum());
+            eprintln!("élémentaire {rep} : {:.3} s", tq.elapsed().as_secs_f64());
+            let tq = Instant::now();
+            let mut y = xa.clone();
+            for _ in 0..200 {
+                y = (y * 1.0001).sin();
+            }
+            let g = y.sum().backward();
+            let _ = scalar(xa.grad(&g).unwrap().inner().sum());
+            eprintln!("200 opérations {rep} : {:.3} s", tq.elapsed().as_secs_f64());
+        }
+        return;
+    }
     if std::env::var("ADJ_STEPTEST").is_ok() {
         // Un pas : v1 = c v0 + (dt/rho) F(x0, s)/Vn0(s) ; contrôle de [d v1 / d s]^T m par différences finies en s.
         let (x0, v0, s0, t0) = if std::env::var("ADJ_AT1").is_ok() {
@@ -396,7 +627,7 @@ fn main() {
             r.sim.step,
         );
         r.sim.step();
-        let (_, lx) = loss(&r.sim.positions(), &target);
+        let (_, lx) = lo.eval(&r.sim.positions());
         let mu: Rows = lx.iter().map(|v| v.map(|a| a * dt * dt / rho)).collect();
         let (_, gs, _) = vjp_elastic(&mut r.ad, &x1, &s1, t1, &mu, &r.sim.non_elastic_force(&x1));
         let d: Vec<f64> = (0..s1.len()).map(|j| ((j as f64) * 0.61).sin()).collect();
@@ -407,7 +638,7 @@ fn main() {
                 let sp: Vec<f64> = s1.iter().zip(&d).map(|(a, b)| a + sg * e * b).collect();
                 r.sim.restore(&x1, &v1, &sp, t1, st1);
                 r.sim.step();
-                val[k] = loss(&r.sim.positions(), &target).0;
+                val[k] = lo.eval(&r.sim.positions()).0;
             }
             println!(
                 "dL/ds1 : différences finies (e = {e}) {:.6e}, adjoint {an:.6e}",
@@ -419,66 +650,112 @@ fn main() {
     // Avant.
     let tf = Instant::now();
     let (xn, cks) = forward(&mut r, &x0, &v0, n, every);
-    let (l0, gxn) = loss(&xn, &target);
+    let (l0, gxn) = lo.eval(&xn);
     println!("avant : {:.1} s, perte {l0:.6e}", tf.elapsed().as_secs_f64());
 
     // Arrière.
     let tb = Instant::now();
-    let mut lx = gxn;
-    let mut lv = vec![[0.0; 3]; n_nodes];
-    let mut g_tet = vec![0.0; tets.len()];
+    let dev = r.sim.device.clone();
+    let mut lx = V3::from_rows(&gxn, &dev);
+    let mut lv = V3::zeros(n_nodes, &dev);
+    let mut g_tet = T1::zeros([tets.len()], &dev);
+    // Gradient de la ligne de départ (knot - 1) : sa part dans a(t) décroît sur l'intervalle.
+    let mut g_tet0 = T1::zeros([tets.len()], &dev);
+    // g_m ne dépend que de l'épaisseur H(t) : recalculé tous les `every` pas.
+    let mut gm_cache: Option<(f64, T1)> = None;
+    let mut h_cache: Option<(f64, T1)> = None;
+    let prof = std::env::var("ADJ_DEBUG").is_ok();
+    let (mut t_ad, mut t_ct) = (0.0, 0.0);
     for (seg, (xc, vc, gc, tc, sc)) in cks.iter().enumerate().rev() {
         let len = every.min(n - seg * every);
-        // Rejeu de la tranche : états x_i et croissances s_i en début de pas, temps t_i.
+        // Rejeu de la tranche : états x_i et croissances s_i en début de pas, temps t_i (sur le device).
         r.sim.restore(xc, vc, gc, *tc, *sc);
-        let mut hist: Vec<(Rows, Vec<f64>, f64)> = Vec::with_capacity(len);
+        let mut hist: Vec<(V3, T1, f64)> = Vec::with_capacity(len);
         for _ in 0..len {
-            hist.push((r.sim.positions(), r.sim.growth_state(), r.sim.t));
+            hist.push((r.sim.x.clone(), r.sim.growth_tensor(), r.sim.t));
             r.sim.step();
         }
         for (k, (x, s, t)) in hist.iter().enumerate().rev() {
-            let mut g = lv.clone();
-            axpy(&mut g, dt, &lx);
-            let mu: Rows = g.iter().map(|v| v.map(|a| a * dt / rho)).collect();
-            let (gx, gs, vn0) = vjp_elastic(&mut r.ad, x, s, *t, &mu, &r.sim.non_elastic_force(x));
-            let w: Rows = mu.iter().zip(&vn0).map(|(m, v)| m.map(|a| a / v)).collect();
-            let gc_ = vjp_contact(&r.sim, x, &w);
-            axpy(&mut lx, 1.0, &gx);
-            axpy(&mut lx, 1.0, &gc_);
-            lv = g.iter().map(|v| v.map(|a| a * c)).collect();
+            let g = lv.add(&lx.mul_scalar(dt));
+            let mu = g.mul_scalar(dt / rho);
+            let tq = Instant::now();
+            let ne = r.sim.non_elastic_v(x);
+            // H(t) par tétraèdre, relu tous les `every` pas (varie lentement).
+            if h_cache
+                .as_ref()
+                .is_none_or(|(tc, _)| (tc - t).abs() > every as f64 * dt)
+            {
+                h_cache = Some((*t, floats(&r.sim.tet_thickness(*t), &dev)));
+            }
+            let hc = &h_cache.as_ref().unwrap().1;
+            let (gx, gs, vn0) = if std::env::var("ADJ_OLD").is_ok() {
+                vjp_elastic_dev(&mut r.ad, x, s, *t, &mu, &ne, hc)
+            } else {
+                vjp_split(&mut r.ad, x, s, *t, &mu, &ne, hc)
+            };
+            if prof {
+                let _ = scalar(gs.clone().sum());
+                t_ad += tq.elapsed().as_secs_f64();
+            }
+            let tq = Instant::now();
+            let w = mu.mul(&vn0.recip());
+            let gc_ = vjp_contact_dev(&r.sim, x, &w);
+            if prof {
+                let _ = scalar(gc_.x.clone().sum());
+                t_ct += tq.elapsed().as_secs_f64();
+            }
+            lx = lx.add(&gx).add(&gc_);
+            lv = g.mul_scalar(c);
             // s_i = g_m(t_{i-1}) a(t_{i-1}) : dépend de la table sauf au premier pas (croissance du point de reprise).
             let global = seg * every + k;
             if global > 0 {
                 let tp = t - dt;
                 let wgt = r.weight(tp) * r.a_scale;
-                if wgt != 0.0 {
-                    let gm = r.sim.cortical_indicator(tp);
-                    for (j, gsj) in gs.iter().enumerate() {
-                        g_tet[j] += gsj * gm[j] * wgt;
+                let wgt0 = if r.knot > 0 {
+                    r.weight_of(r.knot - 1, tp) * r.a_scale
+                } else {
+                    0.0
+                };
+                if wgt != 0.0 || wgt0 != 0.0 {
+                    if gm_cache
+                        .as_ref()
+                        .is_none_or(|(tc, _)| (tc - tp).abs() > every as f64 * dt)
+                    {
+                        gm_cache = Some((tp, floats(&r.sim.cortical_indicator(tp), &dev)));
                     }
+                    let gsm = gs * gm_cache.as_ref().unwrap().1.clone();
+                    g_tet = g_tet + gsm.clone() * wgt;
+                    g_tet0 = g_tet0 + gsm * wgt0;
                 }
             }
         }
-        if seg % 10 == 0 {
+        if seg % 10 == 0 || std::env::var("ADJ_DEBUG").is_ok() {
             println!(
-                "  tranche {seg} : |lx| {:.3e} |lv| {:.3e}, {:.0} s",
-                dot(&lx, &lx).sqrt(),
-                dot(&lv, &lv).sqrt(),
+                "  tranche {seg} : |lx| {:.3e} |lv| {:.3e}, {:.0} s (autodiff {t_ad:.0} s, contact {t_ct:.0} s)",
+                scalar(lx.dot(&lx).sum()).sqrt(),
+                scalar(lv.dot(&lv).sum()).sqrt(),
                 tb.elapsed().as_secs_f64()
             );
         }
     }
+    let (g_tet, g_tet0) = (to_f64(g_tet), to_f64(g_tet0));
+    let (lx, lv) = (lx.to_rows(), lv.to_rows());
     // Gradient par nœud (moyenne de tétraèdre) puis par sommet de surface (owner).
-    let mut g_node = vec![0.0; n_nodes];
-    for (t, g) in tets.iter().zip(&g_tet) {
-        for &i in t {
-            g_node[i as usize] += 0.25 * g;
+    let to_surf = |gt: &[f64]| {
+        let mut g_node = vec![0.0; n_nodes];
+        for (t, g) in tets.iter().zip(gt) {
+            for &i in t {
+                g_node[i as usize] += 0.25 * g;
+            }
         }
-    }
-    let mut g_a = vec![0.0; n_surf];
-    for (i, g) in g_node.iter().enumerate() {
-        g_a[owner[i]] += g;
-    }
+        let mut g_a = vec![0.0; n_surf];
+        for (i, g) in g_node.iter().enumerate() {
+            g_a[owner[i]] += g;
+        }
+        g_a
+    };
+    let g_a = to_surf(&g_tet);
+    npy::write_f64(out.join("grad_a_start.npy"), &[n_surf], &to_surf(&g_tet0)).unwrap();
     println!(
         "arrière : {:.1} s, |grad a| {:.3e}",
         tb.elapsed().as_secs_f64(),
@@ -506,7 +783,7 @@ fn main() {
                 r.a_rows[row + i] += sg * eps * d[owner[i]];
             }
             r.set_table(&params);
-            lf[k] = loss(&forward(&mut r, &x0, &v0, n, 0).0, &target).0;
+            lf[k] = lo.eval(&forward(&mut r, &x0, &v0, n, 0).0).0;
         }
         r.a_rows = base;
         r.set_table(&params);
@@ -529,7 +806,7 @@ fn main() {
         for (k, sg) in [1.0, -1.0].iter().enumerate() {
             let mut xp = x0.clone();
             axpy(&mut xp, sg * eps, &d);
-            lf[k] = loss(&forward(&mut r, &xp, &v0, n, 0).0, &target).0;
+            lf[k] = lo.eval(&forward(&mut r, &xp, &v0, n, 0).0).0;
         }
         let fd = (lf[0] - lf[1]) / (2.0 * eps);
         let an = dot(&lx, &d);

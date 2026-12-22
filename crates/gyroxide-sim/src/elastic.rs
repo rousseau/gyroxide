@@ -48,13 +48,13 @@ fn pow23(x: T1) -> T1 {
 pub fn gather_nodes(pre: &Precomputed, per_vertex: [T1; 4]) -> T1 {
     let device = per_vertex[0].device();
     let mut parts: Vec<T1> = per_vertex.into();
-    parts.push(T1::zeros([1], &device)); // padding slot
+    parts.push(T1::zeros([pre.ell_tet_pad], &device)); // padding slots, one per padding entry
     let flat = T1::cat(parts, 0).select(0, pre.ell_tet.clone());
     let n = pre.n_nodes;
     flat.reshape([n, pre.ell_tet_width]).sum_dim(1).reshape([n])
 }
 
-fn gather_v3(pre: &Precomputed, f: [V3; 4]) -> V3 {
+pub fn gather_v3(pre: &Precomputed, f: [V3; 4]) -> V3 {
     let [a, b, c, d] = f;
     V3::new(
         gather_nodes(pre, [a.x, b.x, c.x, d.x]),
@@ -66,6 +66,11 @@ fn gather_v3(pre: &Precomputed, f: [V3; 4]) -> V3 {
 /// Nodal forces of the first Piola-Kirchhoff stress `p` on the grown reference
 /// edges `ar`: P (N_a + N_b + N_c) / 6 per vertex, then gathered.
 fn nodal_forces(pre: &Precomputed, ar: &M3, p: &M3) -> V3 {
+    gather_v3(pre, local_forces(ar, p))
+}
+
+/// Per-vertex contributions P (N_a + N_b + N_c) / 6 of each tetrahedron, before gathering.
+fn local_forces(ar: &M3, p: &M3) -> [V3; 4] {
     // Undeformed (grown) face normals.
     let (xr1, xr2, xr3) = (ar.col(0), ar.col(1), ar.col(2));
     let n1 = xr3.cross(&xr1);
@@ -73,13 +78,143 @@ fn nodal_forces(pre: &Precomputed, ar: &M3, p: &M3) -> V3 {
     let n3 = xr1.cross(&xr2);
     let n4 = xr2.sub(&xr3).cross(&xr1.sub(&xr3));
     let sixth = 1.0 / 6.0;
-    let f_local = [
+    [
         p.mul_vec(&n1.add(&n2).add(&n3)).mul_scalar(sixth),
         p.mul_vec(&n1.add(&n3).add(&n4)).mul_scalar(sixth),
         p.mul_vec(&n2.add(&n3).add(&n4)).mul_scalar(sixth),
         p.mul_vec(&n1.add(&n2).add(&n4)).mul_scalar(sixth),
-    ];
-    gather_v3(pre, f_local)
+    ]
+}
+
+/// Grown reference edges `ar` per tetrahedron (G A0) and the indicator g_m, as in [`forces_impl`] (no tensor growth).
+fn grown_reference(
+    pre: &Precomputed,
+    mat: &Material,
+    growth: &T1,
+    thickness: &Thickness,
+    core: Option<&M3>,
+    radial: Option<&T1>,
+) -> (M3, T1) {
+    let device = growth.device();
+    let d_over_h = match thickness {
+        Thickness::Uniform(h) => pre.d_mean.clone() / *h,
+        Thickness::PerTet(h) => pre.d_mean.clone() / h.clone(),
+    };
+    let gm = pre.gr_mean.clone() / ((d_over_h - 1.0) * 10.0).exp().add_scalar(1.0);
+    let n = &pre.growth_normal;
+    let nn = M3::from_cols(&n.mul(&n.x), &n.mul(&n.y), &n.mul(&n.z));
+    let eye = M3::identity(pre.n_tets, &device);
+    let mut g = eye.add(&eye.sub(&nn).mul_s(growth));
+    if mat.wm_growth != 0.0 {
+        g = g.add(&eye.mul_s(&((-gm.clone()).add_scalar(1.0) * mat.wm_growth)));
+    }
+    if let Some(u) = core {
+        g = g.add(&u.sub(&eye).mul_s(&(-gm.clone()).add_scalar(1.0)));
+    }
+    if let Some(c) = radial {
+        g = g.add(&nn.mul_s(&(gm.clone() * c.clone())));
+    }
+    (g.matmul(&pre.ar0), gm)
+}
+
+/// Quarter volumes (grown reference q0, deformed q) of each tetrahedron from its vertex positions `xs`, the
+/// inputs of the nodal volumes Vn0 and Vn. Per-tetrahedron only (no gather): see [`tet_forces_split`].
+pub fn tet_volumes_split(
+    pre: &Precomputed,
+    mat: &Material,
+    xs: &[V3; 4],
+    growth: &T1,
+    thickness: &Thickness,
+    core: Option<&M3>,
+    radial: Option<&T1>,
+) -> (T1, T1) {
+    let (ar, _) = grown_reference(pre, mat, growth, thickness, core, radial);
+    let a = M3::from_cols(&xs[1].sub(&xs[0]), &xs[2].sub(&xs[0]), &xs[3].sub(&xs[0]));
+    (ar.det() / 24.0, a.det() / 24.0)
+}
+
+/// Number of tetrahedra outside the regular branch (smallest stretch below eps, or J <= 0) for vertex positions `xs`.
+pub fn n_irregular_split(
+    pre: &Precomputed,
+    mat: &Material,
+    xs: &[V3; 4],
+    growth: &T1,
+    thickness: &Thickness,
+    core: Option<&M3>,
+    radial: Option<&T1>,
+) -> usize {
+    let (ar, _) = grown_reference(pre, mat, growth, thickness, core, radial);
+    let a = M3::from_cols(&xs[1].sub(&xs[0]), &xs[2].sub(&xs[0]), &xs[3].sub(&xs[0]));
+    let f = a.matmul(&ar.inverse());
+    let j = f.det();
+    let eig = sym_eigen(&f.transpose().matmul(&f));
+    let regular = eig
+        .lambda_min
+        .greater_equal_elem(mat.eps * mat.eps)
+        .bool_and(j.greater_elem(0.0));
+    crate::algebra::scalar(regular.bool_not().float().sum()) as usize
+}
+
+/// Per-vertex force contributions of each tetrahedron (before gathering into nodes) from its vertex positions `xs`
+/// and its nodal-averaged volume ratio `ja` (mean of Vn/Vn0 over its 4 nodes), with the same law as
+/// [`forces_regular_out`] (every branch, the unselected one on safe inputs). Without any select or gather, its
+/// reverse-mode derivative needs no scatter: on Metal, the float atomics of a scatter-add are emulated and made a
+/// backward pass 200 times slower than the forward one (examples/adjoint_dyn.rs chains the gathers by hand).
+#[allow(clippy::too_many_arguments)]
+pub fn tet_forces_split(
+    pre: &Precomputed,
+    mat: &Material,
+    xs: &[V3; 4],
+    growth: &T1,
+    thickness: &Thickness,
+    core: Option<&M3>,
+    radial: Option<&T1>,
+    ja: &T1,
+    inverted: bool,
+) -> [V3; 4] {
+    let (ar, gm) = grown_reference(pre, mat, growth, thickness, core, radial);
+    let mu = (gm * (mat.mu_gray - mat.mu_white)).add_scalar(mat.mu_white);
+    let eye = M3::identity(pre.n_tets, &growth.device());
+    let a = M3::from_cols(&xs[1].sub(&xs[0]), &xs[2].sub(&xs[0]), &xs[3].sub(&xs[0]));
+    let f = a.matmul(&ar.inverse());
+    let j = f.det();
+    let beta = mat.vol_stab;
+    if !inverted {
+        // Regular branch only (the caller checked that no element leaves it).
+        let b = f.matmul(&f.transpose());
+        let kja = (ja.clone() - 1.0) * (mat.bulk * (1.0 - beta)) + (j.clone() - 1.0) * (mat.bulk * beta);
+        let coef = mu / (j.clone() * pow23(j));
+        let sig = b.sub(&eye.mul_s(&(b.trace() / 3.0))).mul_s(&coef).add(&eye.mul_s(&kja));
+        return local_forces(&ar, &sig.matmul(&f.adjugate().transpose()));
+    }
+    let c = f.transpose().matmul(&f);
+    let eig = sym_eigen(&c);
+    let regular = eig
+        .lambda_min
+        .clone()
+        .greater_equal_elem(mat.eps * mat.eps)
+        .bool_and(j.greater_elem(0.0));
+    let irr = regular.clone().bool_not();
+    let f_r = f.where_(&irr, &eye);
+    let j_r = f_r.det();
+    let b_r = f_r.matmul(&f_r.transpose());
+    let tr_r = b_r.trace();
+    let kja_r = (ja.clone() - 1.0) * (mat.bulk * (1.0 - beta)) + (j_r.clone() - 1.0) * (mat.bulk * beta);
+    let coef_r = mu.clone() / (j_r.clone() * pow23(j_r));
+    let sig_r = b_r
+        .sub(&eye.mul_s(&(tr_r / 3.0)))
+        .mul_s(&coef_r)
+        .add(&eye.mul_s(&kja_r));
+    let p_reg_r = sig_r.matmul(&f_r.adjugate().transpose());
+    let mut dsafe = eye.clone();
+    dsafe.m[0][0] = eye.m[0][0].clone() * 0.7;
+    dsafe.m[2][2] = eye.m[2][2].clone() * 1.3;
+    let f_i = f.where_(&regular, &dsafe);
+    let j_i = f_i.det();
+    let kja_i = (ja.clone() - 1.0) * (mat.bulk * (1.0 - beta)) + (j_i.clone() - 1.0) * (mat.bulk * beta);
+    let eig_i = sym_eigen(&f_i.transpose().matmul(&f_i));
+    let (p_inv_i, _, _) = inverted_branch(&f_i, &j_i, &eig_i, &mu, &kja_i, mat);
+    local_forces(&ar, &p_inv_i.where_(&regular, &p_reg_r))
 }
 
 /// Thickness H of the growing layer: one value, or one per tetrahedron.

@@ -749,6 +749,16 @@ impl Simulation {
         (s, to_f64(j), to_f64(el.gm))
     }
 
+    /// g_m a_t of the previous step per tetrahedron, on the device (no readback).
+    pub fn growth_tensor(&self) -> T1 {
+        self.growth_prev.clone()
+    }
+
+    /// Contact and mid-plane forces at `x`, on the device.
+    pub fn non_elastic_v(&self, x: &V3) -> V3 {
+        self.non_elastic(x)
+    }
+
     /// g_m a_t of the previous step per tetrahedron (one readback), for checkpoints.
     pub fn growth_state(&self) -> Vec<f64> {
         to_f64(self.growth_prev.clone())

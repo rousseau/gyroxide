@@ -37,6 +37,8 @@ pub struct Precomputed {
     /// Node -> tetrahedron-vertex incidence (ELL), padded with `4 * n_tets`.
     pub ell_tet: I1,
     pub ell_tet_width: usize,
+    /// Number of padding slots appended after the 4 n_tets contributions (one per padding entry).
+    pub ell_tet_pad: usize,
     /// Surface node indices (`SN`).
     pub surface_nodes: I1,
     /// Growth mask per node.
@@ -88,7 +90,17 @@ pub fn upload(mesh: &TetMesh, host: &HostFields, params: &Params, device: &Devic
         &V3::from_rows(&cols[2], device),
     );
 
-    let ell = Ell::tet_incidence(mesh);
+    let mut ell = Ell::tet_incidence(mesh);
+    // Each padding entry gets its own zero slot: the transpose of the gather (reverse-mode autodiff) is a
+    // scatter-add, and a single shared padding slot makes a million atomic adds collide on one address (10 s per
+    // backward pass on Metal instead of a fraction of a second).
+    let mut n_pad = 0u32;
+    for v in ell.idx.iter_mut() {
+        if *v == ell.pad {
+            *v = ell.pad + n_pad;
+            n_pad += 1;
+        }
+    }
 
     let (mut low, mut high) = (vec![0.0; nn], vec![0.0; nn]);
     if let Some(mpy) = params.contact.midplane {
@@ -114,6 +126,7 @@ pub fn upload(mesh: &TetMesh, host: &HostFields, params: &Params, device: &Devic
         gr_mean: floats(&gr_mean, device),
         ell_tet: ints(&ell.idx, device),
         ell_tet_width: ell.width,
+        ell_tet_pad: n_pad.max(1) as usize,
         surface_nodes: ints(&host.surface.nodes, device),
         gr: floats(&host.gr, device),
         midplane_low: floats(&low, device),
