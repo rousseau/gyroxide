@@ -30,6 +30,8 @@ def main():
         m["_variante"] = {"nom": v.replace(".", "").replace("-", "a"), "facteur_h": float(f[0])}
         if len(f) > 1:
             m["_variante"]["facteur_h_fin"] = float(f[1])
+    if "--pas" in args:
+        m["_pas"] = float(args[args.index("--pas") + 1])  # essai du pas de temps (run <label>s<f>)
     if "--kinv" in args:
         m["_kinv"] = float(args[args.index("--kinv") + 1])  # essai de k_inverted (run <label>k<k>)
     if "--resolution" in args:

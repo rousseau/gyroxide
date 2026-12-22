@@ -262,6 +262,12 @@ class Calage(unittest.TestCase):
             self.assertIn("k_inverted = 0.0", (j / "simulation-r035.toml").read_text())
             self.assertEqual(bench.lire_loi(p), bench.lire_loi(j / "simulation-r035.toml"))
             self.assertTrue(bench.label_passe(m, 1).endswith("r035k05"))
+            del m["_kinv"]
+            m["_pas"] = 0.0125
+            (j / "simulation-r035.toml").write_text("[dynamics]\nstep_factor = 0.025\n\n" + (j / "simulation-r035.toml").read_text())
+            p = bench.config_loi(m, d)
+            self.assertEqual(p.name, "simulation-r035-s00125.toml")
+            self.assertIn("step_factor = 0.0125", p.read_text())
 
     def test_variante_h_variable(self):
         import tempfile
