@@ -32,6 +32,7 @@ import argparse
 import csv
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
@@ -557,16 +558,31 @@ def prefixe(m):
     return pre
 
 
+class MesureIncomplete(Exception):
+    """Mesure d'une passe où il manque des âges : elle ne permet ni de caler la loi ni de la dire calée."""
+
+
+def ages_a_caler(m):
+    """Âges que la simulation doit atteindre : ceux du jeu à partir du maillage de départ, dans les bornes du temps."""
+    a0 = m.get("maillage", {}).get("depart", m["temps"]["ages"][0])
+    return [a for a in m["temps"]["ages"] if a >= a0 and -1e-9 <= temps_normalise(m, a) <= 1 + 1e-9]
+
+
 def caler(m, travail, passe, tolerance=0.05):
     """Calage de la loi après la passe `passe` (décision de François du 16 décembre, « caler a(t) sur l'aire obtenue ») :
     à chaque nœud k (un âge de l'atlas), l'étirement 1 + a_k est multiplié par sqrt(A_atlas / A_sim), l'aire suivant le
     carré de l'étirement ; la loi de la passe est gardée (simulation_p<n>.toml). Écrit cale.ok et ne change rien si l'écart
-    d'aire est sous `tolerance` à chaque âge. Rend l'écart maximal."""
+    d'aire est sous `tolerance` à chaque âge. Rend l'écart maximal. Un âge sans mesure : MesureIncomplete, loi inchangée."""
     d, pre = dossier_jeu(m, travail), prefixe(m)
     tsv = d / f"{pre}_p{passe}.tsv"
     lignes = list(csv.DictReader(open(tsv), delimiter="\t"))
+    ok = d / f"cale{pre.removeprefix('simulation')}.ok"
+    mesures = {r["age"] for r in lignes if math.isfinite(float(r["rapport_aire"]))}
+    manquants = [str(a) for a in ages_a_caler(m) if str(a) not in mesures]
+    if manquants:
+        ok.unlink(missing_ok=True)
+        raise MesureIncomplete(f"passe {passe}, pas de mesure à {len(manquants)} âge(s) : {', '.join(manquants)} ({tsv})")
     ecart = max(abs(float(r["rapport_aire"]) - 1.0) for r in lignes)
-    ok = d / ("cale.ok" if pre == "simulation" else f"cale-{m['_variante']['nom']}.ok")
     if ecart < tolerance:
         ok.write_text(f"passe {passe} : écart d'aire maximal {ecart:.3f} < {tolerance}\n")
         print(f"caler : passe {passe}, écart d'aire maximal {ecart:.3f} : calé")
@@ -990,7 +1006,11 @@ def main(argv=None):
             elif e == "measure":
                 rc |= measure(m, args.travail, args.passe)
             elif e == "caler":
-                caler(m, args.travail, args.passe)
+                try:
+                    caler(m, args.travail, args.passe)
+                except MesureIncomplete as exc:  # le bilan et le rapport de la passe sont écrits quand même
+                    print(f"caler : {exc} : loi inchangée, non calée", file=sys.stderr)
+                    rc |= 1
             elif e == "qc":
                 sys.path.insert(0, str(ROOT / "tools"))
                 import bench_qc

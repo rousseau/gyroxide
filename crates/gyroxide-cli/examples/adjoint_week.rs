@@ -1776,8 +1776,139 @@ fn save_iterate(out: &Path, k: usize, x: &[[f64; 3]], theta: &[f64], prev: Optio
     }
 }
 
+/// Options followed by a value. An option read below must be listed here or in `SWITCHES`
+/// (tests/adjoint_gradients.rs compares the lists with this source).
+const VALUED: &[&str] = &[
+    "--alpha",
+    "--backend",
+    "--beta",
+    "--cg",
+    "--cg-tol",
+    "--check-scale",
+    "--check-steps",
+    "--core-override",
+    "--deflate",
+    "--dirichlet",
+    "--dirichlet-pos",
+    "--eval-grad",
+    "--eval-max-residual",
+    "--eval-points",
+    "--fi-weight",
+    "--field-band",
+    "--field-law",
+    "--field-law-k",
+    "--fields-init",
+    "--fit-fields",
+    "--fold-ref",
+    "--force-tol",
+    "--ftol",
+    "--growth-band",
+    "--hessvec",
+    "--highpass",
+    "--hp",
+    "--hv-blocks",
+    "--hv-eps",
+    "--hv-eps2",
+    "--hv-iters",
+    "--hv-pairs",
+    "--hv-seed",
+    "--hv-smooth",
+    "--inverse-eq",
+    "--inverse-fields",
+    "--inverse-z0",
+    "--iters",
+    "--lanczos",
+    "--level-norm",
+    "--ls-tol",
+    "--max-inverted",
+    "--max-step",
+    "--measured",
+    "--min-growth",
+    "--mm-per-unit",
+    "--multiscale",
+    "--newton",
+    "--newton-cg",
+    "--newton-kick",
+    "--newton-rel",
+    "--param-smooth",
+    "--probe",
+    "--pull-k",
+    "--pull-mask",
+    "--pull-normals",
+    "--pull-stages",
+    "--pull-target",
+    "--relax",
+    "--relax0",
+    "--release-relax",
+    "--save-checkpoint",
+    "--save-every",
+    "--save-surface",
+    "--select-by",
+    "--shift",
+    "--step",
+    "--theta-init",
+    "--tol-mm",
+    "--varifold-sigma",
+    "--w-area",
+    "--w-lap",
+    "--w-normal",
+    "--w-plane",
+    "--w-varifold",
+    "--w-vertex",
+    "--write-table",
+];
+
+/// Options without a value.
+const SWITCHES: &[&str] = &[
+    "--absolute",
+    "--carry",
+    "--chamfer",
+    "--check",
+    "--cumulative",
+    "--diag",
+    "--energy-norm",
+    "--fd-k",
+    "--freeze-fields",
+    "--gd",
+    "--keep-best",
+    "--lm",
+    "--min-growth-table",
+    "--rigid",
+    "--sensitivity",
+    "--stress",
+    "--theta0-table",
+    "--thick-mult",
+];
+
+/// Checks the command line before anything is read: a mistyped option used to be ignored, and the run kept the default.
+fn check_options(args: &[String]) -> Result<(), String> {
+    if args.len() < 6 || args[1..6].iter().any(|a| a.starts_with("--")) {
+        return Err("expected <config.toml> <mesh> <checkpoint dir> <prep dir> <out dir>, then the options".into());
+    }
+    let known = |a: &str| VALUED.contains(&a) || SWITCHES.contains(&a);
+    let mut seen: Vec<&str> = Vec::new();
+    let mut rest = args[6..].iter().map(String::as_str);
+    while let Some(a) = rest.next() {
+        if !known(a) {
+            return Err(format!("unknown option {a:?}"));
+        }
+        if VALUED.contains(&a) && rest.next().is_none_or(known) {
+            return Err(format!("{a} needs a value"));
+        }
+        if seen.contains(&a) {
+            eprintln!("adjoint_week: {a} given more than once, the first one is used");
+        }
+        seen.push(a);
+    }
+    Ok(())
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if let Err(e) = check_options(&args) {
+        eprintln!("adjoint_week: {e}");
+        std::process::exit(2);
+    }
     let flag = |name: &str, def: f64| -> f64 {
         args.iter()
             .position(|a| a == name)

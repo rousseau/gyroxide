@@ -242,6 +242,46 @@ class Calage(unittest.TestCase):
             self.assertTrue((j / "cale.ok").is_file())
             self.assertEqual(bench.lire_loi(j / "simulation.toml")[1], [0.0, 0.3, 0.6, 0.9, 1.2, 1.5])
 
+    def test_age_sans_mesure(self):
+        """Un âge absent de la mesure (simulation arrêtée, sortie trop loin) : ni calage, ni cale.ok, loi inchangée."""
+        import tempfile
+        for rapports in ([1.0, 0.98, 1.03], [1.0, 0.98, 1.03, 0.97, 1.04, float("nan")], []):
+            with tempfile.TemporaryDirectory() as d:
+                m, j = self._jeu(d, rapports)
+                loi = (j / "simulation.toml").read_text()
+                (j / "cale.ok").write_text("passe précédente\n")
+                with self.assertRaisesRegex(bench.MesureIncomplete, "38"):
+                    bench.caler(m, d, 1)
+                self.assertFalse((j / "cale.ok").exists())
+                self.assertEqual((j / "simulation.toml").read_text(), loi)
+                self.assertFalse((j / "simulation_p1.toml").exists())
+
+    def test_age_sans_mesure_code_de_sortie(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            self._jeu(d, [1.0, 0.98, 1.03])
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                rc = bench.main([str(ROOT / "benchmarks/furet-ohsu.toml"), "--travail", d, "--etapes", "caler"])
+            self.assertEqual(rc, 1)
+            self.assertIn("26, 32, 38", err.getvalue())
+
+    def test_ages_a_caler(self):
+        m = bench.lire(ROOT / "benchmarks/furet-ohsu.toml")
+        self.assertEqual(bench.ages_a_caler(m), [8, 14, 20, 26, 32, 38])
+        m["maillage"]["depart"] = 14
+        self.assertEqual(bench.ages_a_caler(m), [14, 20, 26, 32, 38])
+
+    def test_cale_resolution_sans_variante(self):
+        """--resolution seule : fichier cale propre à la résolution, pas de KeyError, cale.ok du jeu intact."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            m, j = self._jeu(d, [1.0, 0.98, 1.03, 0.97, 1.04, 0.96])
+            m["_resolution"] = 0.25
+            (j / "simulation_p1.tsv").rename(j / "simulation-r025_p1.tsv")
+            bench.caler(m, d, 1)
+            self.assertTrue((j / "cale-r025.ok").is_file())
+            self.assertFalse((j / "cale.ok").exists())
+
     def test_variante_h(self):
         import tempfile
         with tempfile.TemporaryDirectory() as d:

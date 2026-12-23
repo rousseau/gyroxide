@@ -406,3 +406,58 @@ fn gradient_default_newton_kick_at_small_step() {
         );
     }
 }
+
+/// Options lues dans le source de l'exemple (`flag("--x"`, `opt("--x"`, `a == "--x"`) ou écrites dans une de ses listes.
+fn options_after(source: &str, marks: &[&str]) -> std::collections::BTreeSet<String> {
+    let code: String = source
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .flat_map(|l| l.chars().filter(|c| !c.is_whitespace()))
+        .collect();
+    let mut found = std::collections::BTreeSet::new();
+    for mark in marks {
+        for part in code.split(&format!("{mark}\"--")).skip(1) {
+            found.insert(format!("--{}", part.split('"').next().unwrap()));
+        }
+    }
+    found
+}
+
+/// Toute option lue par l'exemple est déclarée, sinon la vérification de la ligne de commande la refuserait.
+#[test]
+fn every_option_is_declared() {
+    let source = include_str!("../examples/adjoint_week.rs");
+    let list = |name: &str| {
+        let start = source.find(&format!("const {name}:")).unwrap();
+        options_after(&source[start..start + source[start..].find("];").unwrap()], &["[", ","])
+    };
+    let (valued, switches) = (list("VALUED"), list("SWITCHES"));
+    assert!(valued.is_disjoint(&switches));
+    let mut read = options_after(source, &["flag(", "opt("]);
+    let positions = options_after(source, &["position(|a|a=="]);
+    read.extend(positions.iter().cloned());
+    assert_eq!(read, valued, "options à valeur");
+    let compared = options_after(source, &["a=="]);
+    let read_switches: std::collections::BTreeSet<_> = compared.difference(&positions).cloned().collect();
+    assert_eq!(read_switches, switches, "options sans valeur");
+}
+
+/// Une option mal tapée, une valeur oubliée ou un argument en trop arrêtent l'exemple avant toute lecture (code 2).
+#[test]
+fn bad_command_lines_are_refused() {
+    for (extra, message) in [
+        (vec!["--itres", "50"], "unknown option \"--itres\""),
+        (vec!["--iters", "50", "oops"], "unknown option \"oops\""),
+        (vec!["--iters", "--check"], "--iters needs a value"),
+        (vec!["--check", "--cg"], "--cg needs a value"),
+    ] {
+        let out = Command::new(example())
+            .args(["c", "m", "k", "p", "o"])
+            .args(&extra)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{extra:?} : {err}");
+        assert!(err.contains(message), "{extra:?} : {err}");
+    }
+}
