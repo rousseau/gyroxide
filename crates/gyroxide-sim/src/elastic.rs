@@ -155,6 +155,27 @@ pub fn n_irregular_split(
     crate::algebra::scalar(regular.bool_not().float().sum()) as usize
 }
 
+/// 1 pour les tétraèdres dans la branche régulière, 0 pour les autres (même critère que [`n_irregular_split`]).
+pub fn regular_mask_split(
+    pre: &Precomputed,
+    mat: &Material,
+    xs: &[V3; 4],
+    growth: &T1,
+    thickness: &Thickness,
+    core: Option<&M3>,
+    radial: Option<&T1>,
+) -> T1 {
+    let (ar, _) = grown_reference(pre, mat, growth, thickness, core, radial);
+    let a = M3::from_cols(&xs[1].sub(&xs[0]), &xs[2].sub(&xs[0]), &xs[3].sub(&xs[0]));
+    let f = a.matmul(&ar.inverse());
+    let j = f.det();
+    let eig = sym_eigen(&f.transpose().matmul(&f));
+    eig.lambda_min
+        .greater_equal_elem(mat.eps * mat.eps)
+        .bool_and(j.greater_elem(0.0))
+        .float()
+}
+
 /// Per-vertex force contributions of each tetrahedron (before gathering into nodes) from its vertex positions `xs`
 /// and its nodal-averaged volume ratio `ja` (mean of Vn/Vn0 over its 4 nodes), with the same law as
 /// [`forces_regular_out`] (every branch, the unselected one on safe inputs). Without any select or gather, its

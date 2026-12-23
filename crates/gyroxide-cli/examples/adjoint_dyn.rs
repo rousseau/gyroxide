@@ -26,7 +26,8 @@ use gyroxide_mesh::netgen;
 use gyroxide_model::{NodalTable, Params, Schedule};
 use gyroxide_sim::algebra::{floats, scalar, to_f64, T1, V3};
 use gyroxide_sim::elastic::{
-    forces_regular_out, gather_nodes, gather_v3, n_irregular_split, tet_forces_split, tet_volumes_split, Thickness,
+    forces_regular_out, gather_nodes, gather_v3, n_irregular_split, regular_mask_split, tet_forces_split,
+    tet_volumes_split, Thickness,
 };
 use gyroxide_sim::Simulation;
 use gyroxide_validate::npy;
@@ -356,10 +357,37 @@ fn vjp_split(ad: &mut Simulation, x: &V3, s: &T1, t: f64, mu: &V3, nonel: &V3, h
         n_irr > 0,
     );
     let w = mu.mul(&vn0.clone().recip());
+    // ADJ_IRR=gel : la force des tétraèdres hors branche régulière (quasi dégénérés) est tenue pour constante dans
+    // l'adjoint. Leur dérivée exacte (valeurs propres presque confondues) fait diverger l'adjoint sur les longs intervalles.
+    let mut gel = (n_irr > 0 && std::env::var("ADJ_IRR").as_deref() == Ok("gel")).then(|| {
+        au(&regular_mask_split(
+            pre,
+            &mat,
+            &xs,
+            s,
+            &th,
+            core.as_ref(),
+            radial.as_ref(),
+        ))
+    });
+    // ADJ_FREEZE=<masque.npy> : 1 par tétraèdre gardé, 0 pour ceux (lames très plates) dont la force est tenue pour
+    // constante dans l'adjoint. Leur raideur tangente dépasse la limite de stabilité du pas de temps linéarisé.
+    if let Ok(p) = std::env::var("ADJ_FREEZE") {
+        static FREEZE: std::sync::OnceLock<Vec<f64>> = std::sync::OnceLock::new();
+        let m = au(&floats(FREEZE.get_or_init(|| read(Path::new(&p))), &s.device()));
+        gel = Some(match gel {
+            Some(g) => g * m,
+            None => m,
+        });
+    }
     let mut lb = None;
     for (k, ck) in cb.iter().enumerate() {
         let wk = w.select(&tn[k]);
-        let term = (ck.x.clone() * au(&wk.x) + ck.y.clone() * au(&wk.y) + ck.z.clone() * au(&wk.z)).sum();
+        let mut term3 = ck.x.clone() * au(&wk.x) + ck.y.clone() * au(&wk.y) + ck.z.clone() * au(&wk.z);
+        if let Some(m) = &gel {
+            term3 = term3 * m.clone();
+        }
+        let term = term3.sum();
         lb = Some(match lb {
             None => term,
             Some(a) => a + term,
@@ -711,6 +739,9 @@ fn main() {
     let mut gm_cache: Option<(f64, T1)> = None;
     let mut h_cache: Option<(f64, T1)> = None;
     let prof = std::env::var("ADJ_DEBUG").is_ok();
+    let clip: Option<f64> = std::env::var("ADJ_CLIP")
+        .ok()
+        .map(|v| v.parse().expect("ADJ_CLIP : un nombre"));
     let (mut t_ad, mut t_ct) = (0.0, 0.0);
     for (seg, (xc, vc, gc, tc, sc)) in cks.iter().enumerate().rev() {
         let len = every.min(n - seg * every);
@@ -761,6 +792,19 @@ fn main() {
             }
             lx = lx.add(&gx).add(&gc_);
             lv = g.mul_scalar(c);
+            // ADJ_CLIP=k : écrêtage de l'adjoint aux nœuds où il dépasse k fois sa moyenne quadratique. Des zones de
+            // tétraèdres très plats rendent la dynamique linéarisée instable sur place (la dynamique directe, elle, y
+            // reste bornée) ; sans écrêtage, l'adjoint y diverge sur les longs intervalles.
+            if let Some(kc) = clip {
+                let cl = |w: V3| {
+                    let n2 = w.dot(&w);
+                    let rms = (scalar(n2.clone().mean()).max(1e-300)).sqrt();
+                    let f = (n2.sqrt().add_scalar(1e-30).recip() * (kc * rms)).clamp_max(1.0);
+                    w.mul(&f)
+                };
+                lx = cl(lx);
+                lv = cl(lv);
+            }
             // s_i = g_m(t_{i-1}) a(t_{i-1}) : dépend de la table sauf au premier pas (croissance du point de reprise).
             let global = seg * every + k;
             if global > 0 {
@@ -783,6 +827,18 @@ fn main() {
                     g_tet0 = g_tet0 + gsm * wgt0;
                 }
             }
+        }
+        if std::env::var("ADJ_TOP").is_ok() {
+            // Nœuds où l'adjoint est le plus grand : localise un mode instable.
+            let r3 = lx.to_rows();
+            let mut idx: Vec<(f64, usize)> = r3
+                .iter()
+                .enumerate()
+                .map(|(i, p)| ((p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt(), i))
+                .collect();
+            idx.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+            let top: Vec<String> = idx.iter().take(8).map(|(v, i)| format!("{i}:{v:.1e}")).collect();
+            println!("  tranche {seg} : nœuds {}", top.join(" "));
         }
         if seg % 10 == 0 || std::env::var("ADJ_DEBUG").is_ok() {
             println!(
