@@ -11,6 +11,7 @@
 //!         [--cg-tol r]   (relative residual of the CG solves, default 1e-4)
 //!         [--newton-rel r]   (relative |F| tolerance of the equilibrium Newton, default 1e-3)
 //!         [--newton-kick N]  (full Newton steps taken when no step lowers |F|, on the kink of the midplane force; default 5, 0 = off; V4)
+//!         [--save-every N]   (iterates kept on disk, default 10, see below)
 //!         [--backend wgpu|ndarray]   (default wgpu, f32 ; ndarray: CPU in f64)
 //!
 //! Multi-resolution (coarse to fine) loss, --multiscale "200:4,50:4,10:4,0:4": n1 L-BFGS
@@ -54,6 +55,11 @@
 //! --write-table writes that table with the row replaced by the fitted theta (interior nodes
 //! take their owner's value), --save-checkpoint the fitted equilibrium as a restart point of
 //! `gyroxide run --resume` (v = 0), --save-surface its surface.
+//!
+//! Iterates: x_<k>.npy (positions) and theta_<k>.npy are written after every accepted iteration k, and the
+//! previous pair is then removed unless k is a multiple of --save-every N (default 10). <out> thus always
+//! holds x_0, one iterate in N and the last one, which is where an interrupted fit restarts from: x_<k>.npy as
+//! x.npy of a checkpoint dir, --theta-init theta_<k>.npy. N = 1 keeps every iterate, N = 0 only the last one.
 //!
 //! Prep dir (tools/adjoint_prep.py): target.npy (atlas surface of the week, simulation frame),
 //! edges.npy, owner.npy (surface vertex of each node), cortex.npy, theta0.npy (measured a).
@@ -1753,6 +1759,23 @@ fn save_rows(p: PathBuf, x: &[[f64; 3]]) {
     npy::write_f64(p, &[x.len(), 3], &flat).unwrap();
 }
 
+/// Writes iterate `k` (x_<k>.npy, theta_<k>.npy), then removes the pair `prev` written before it, unless --save-every
+/// keeps it (multiple of `every`). Each file is written under a temporary name and renamed, and the removal comes last:
+/// a run killed at any point leaves a complete pair.
+fn save_iterate(out: &Path, k: usize, x: &[[f64; 3]], theta: &[f64], prev: Option<usize>, every: usize) {
+    let (px, pt) = (format!("x_{k}.npy"), format!("theta_{k}.npy"));
+    let tmp = |name: &str| out.join(format!("tmp_{name}"));
+    // theta first: the scripts look for the last x_<k>.npy, whose theta must then exist.
+    npy::write_f64(tmp(&pt), &[theta.len()], theta).unwrap();
+    save_rows(tmp(&px), x);
+    std::fs::rename(tmp(&pt), out.join(&pt)).unwrap();
+    std::fs::rename(tmp(&px), out.join(&px)).unwrap();
+    if let Some(j) = prev.filter(|&j| j != k && (every == 0 || j % every != 0)) {
+        std::fs::remove_file(out.join(format!("x_{j}.npy"))).unwrap();
+        std::fs::remove_file(out.join(format!("theta_{j}.npy"))).unwrap();
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let flag = |name: &str, def: f64| -> f64 {
@@ -1769,6 +1792,7 @@ fn main() {
         PathBuf::from(&args[5]),
     );
     let iters = flag("--iters", 10.0) as usize;
+    let save_every = flag("--save-every", 10.0) as usize;
     let beta = flag("--beta", 1e-4);
     let relax = flag("--relax", 1500.0) as usize;
     let cg = flag("--cg", 200.0) as usize;
@@ -2294,6 +2318,7 @@ fn main() {
         p.last_residual.0, p.last_residual.1
     );
     save_rows(out.join("x_0.npy"), &x);
+    let mut saved: Option<usize> = None;
     // Elements already inverted in the start state (late weeks) do not block the line search.
     let n_inv0 = p.n_inverted(&x, &theta);
     if n_inv0 > max_inverted {
@@ -3684,8 +3709,8 @@ fn main() {
             "iter {k}: shape loss {ls:.6e}, reg {lr:.3e}, step {step}, CG {it} (res {res:.1e}), |theta - theta0| max {dmax:.4} rms {drms:.4}, {:.0}s",
             ti.elapsed().as_secs_f64()
         );
-            save_rows(out.join(format!("x_{k}.npy")), &x);
-            npy::write_f64(out.join(format!("theta_{k}.npy")), &[theta.len()], &theta).unwrap();
+            save_iterate(&out, k, &x, &theta, saved, save_every);
+            saved = Some(k);
             let dev = p.report_mm(&format!("iter {k}"), &x, &mm_levels);
             let last = dev.last().unwrap();
             let crit = crit_of(last, p.rigid);
@@ -3744,8 +3769,7 @@ fn main() {
         );
         theta = chosen.1;
         x = chosen.2;
-        save_rows(out.join(format!("x_{}.npy", k + 1)), &x);
-        npy::write_f64(out.join(format!("theta_{}.npy", k + 1)), &[theta.len()], &theta).unwrap();
+        save_iterate(&out, k + 1, &x, &theta, None, save_every);
     }
     let dev = p.report_mm("final", &x, &mm_levels);
     // Admissibility of the fit: inverted elements at the fitted equilibrium, growth range.
