@@ -44,7 +44,8 @@ pub fn write_f64(path: impl AsRef<Path>, shape: &[usize], data: &[f64]) -> std::
     for v in data {
         w.write_all(&v.to_le_bytes())?;
     }
-    Ok(())
+    // Without it, an error on the last buffer (disk full) is lost when `w` is dropped.
+    w.flush()
 }
 
 pub fn write_rows3(path: impl AsRef<Path>, rows: &[[f64; 3]]) -> std::io::Result<()> {
@@ -59,6 +60,9 @@ pub fn read(path: impl AsRef<Path>) -> std::io::Result<Array> {
     if bytes.len() < 10 || &bytes[..6] != b"\x93NUMPY" {
         return Err(bad("not an NPY file"));
     }
+    if bytes[6] >= 2 && bytes.len() < 12 {
+        return Err(bad("truncated header"));
+    }
     let (hlen, start) = match bytes[6] {
         1 => (u16::from_le_bytes([bytes[8], bytes[9]]) as usize, 10),
         2 | 3 => (
@@ -67,7 +71,8 @@ pub fn read(path: impl AsRef<Path>) -> std::io::Result<Array> {
         ),
         _ => return Err(bad("unsupported NPY version")),
     };
-    let header = std::str::from_utf8(&bytes[start..start + hlen]).map_err(|_| bad("bad header"))?;
+    let header = std::str::from_utf8(bytes.get(start..start + hlen).ok_or_else(|| bad("truncated header"))?)
+        .map_err(|_| bad("bad header"))?;
     let field = |key: &str| -> Option<&str> {
         let i = header.find(key)? + key.len();
         let rest = header[i..].trim_start_matches([' ', ':', '\'']);
@@ -128,6 +133,28 @@ pub fn read(path: impl AsRef<Path>) -> std::io::Result<Array> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn truncated_files_are_errors() {
+        let p = std::env::temp_dir().join(format!("gyroxide-npy-cut-{}.npy", std::process::id()));
+        super::write_f64(&p, &[3], &[1.0, 2.0, 3.0]).unwrap();
+        let bytes = std::fs::read(&p).unwrap();
+        for n in 0..bytes.len() {
+            std::fs::write(&p, &bytes[..n]).unwrap();
+            assert!(super::read(&p).is_err(), "{n} bytes");
+        }
+        std::fs::write(&p, b"\x93NUMPY\x02\x00\x10\x00").unwrap(); // v2, shorter than its header length
+        assert!(super::read(&p).is_err());
+        std::fs::remove_file(&p).ok();
+    }
+
+    /// `/dev/full` accepts the file but refuses every write: the error must reach the caller even when all the data
+    /// fits in the buffer.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn full_disk_is_an_error() {
+        assert!(super::write_f64("/dev/full", &[3], &[1.0, 2.0, 3.0]).is_err());
+    }
+
     #[test]
     fn round_trip() {
         let dir = std::env::temp_dir().join(format!("gyroxide-npy-{}", std::process::id()));

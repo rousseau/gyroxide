@@ -406,3 +406,51 @@ fn gradient_default_newton_kick_at_small_step() {
         );
     }
 }
+
+/// Fit de deux itérations avec au plus `cg` itérations de gradient conjugué ; rend la sortie et `adjoint.json`.
+fn fit(tag: &str, cg: &str) -> (String, serde_json::Value) {
+    let case = build_case(tag);
+    std::fs::create_dir_all(case.path("out")).unwrap();
+    let out = Command::new(example())
+        .args([
+            &case.path("params.toml"),
+            &case.path("ball.mesh"),
+            &case.path("run/checkpoint"),
+            &case.path("prep"),
+            &case.path("out"),
+            "--backend",
+            "ndarray",
+            "--theta0-table",
+            "--rigid",
+            "--relax",
+            "100",
+            "--newton",
+            "30",
+            "--iters",
+            "2",
+            "--cg",
+            cg,
+        ])
+        .output()
+        .expect("exemple adjoint_week introuvable (cargo test --features autodiff)");
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        out.status.success(),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let json = serde_json::from_slice(&std::fs::read(case.path("out/adjoint.json")).unwrap()).unwrap();
+    let _ = std::fs::remove_dir_all(&case.dir);
+    (stdout, json)
+}
+
+#[test]
+fn unresolved_gradient_is_reported() {
+    let (stdout, json) = fit("cg-court", "1");
+    assert!(stdout.contains("WARNING start: gradient not resolved"), "{stdout}");
+    assert_eq!(json["last_resolved"], false, "{stdout}");
+    assert_eq!(json["unresolved"], json["solves"], "{stdout}");
+    let (stdout, json) = fit("cg-long", "600");
+    assert!(!stdout.contains("WARNING"), "{stdout}");
+    assert_eq!((&json["last_resolved"], &json["unresolved"]), (&true.into(), &0.into()));
+}

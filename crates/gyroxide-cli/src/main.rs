@@ -1,10 +1,12 @@
 //! `gyroxide` command-line driver.
 
+mod checkpoint;
 mod describe;
 mod surface;
 
 use anyhow::{bail, Context, Result};
 use burn::tensor::{Device, DeviceKind, FloatDType};
+use checkpoint::Checkpoint;
 use clap::{Parser, Subcommand, ValueEnum};
 use gyroxide_io::contrat::{self, avec_hemi};
 use gyroxide_io::{SequenceRow, SequenceWriter, State, Status};
@@ -886,40 +888,20 @@ impl TraceSink for Outputs<'_> {
 }
 
 fn save_checkpoint(sim: &Simulation, dir: &std::path::Path) -> Result<()> {
-    use gyroxide_validate::npy;
-    let tmp = dir.with_extension("tmp");
-    std::fs::create_dir_all(&tmp)?;
-    npy::write_rows3(tmp.join("x.npy"), &sim.positions())?;
-    npy::write_rows3(tmp.join("v.npy"), &sim.v.to_rows())?;
-    let g = sim.growth_state();
-    npy::write_f64(tmp.join("growth_prev.npy"), &[g.len()], &g)?;
-    std::fs::write(
-        tmp.join("state.json"),
-        serde_json::json!({ "step": sim.step, "t": sim.t }).to_string(),
-    )?;
-    if dir.exists() {
-        std::fs::remove_dir_all(dir)?;
+    Checkpoint {
+        step: sim.step,
+        t: sim.t,
+        x: sim.positions(),
+        v: sim.v.to_rows(),
+        growth: sim.growth_state(),
     }
-    std::fs::rename(&tmp, dir)?;
-    Ok(())
+    .save(dir)
 }
 
 fn load_checkpoint(sim: &mut Simulation, dir: &std::path::Path) -> Result<(usize, f64)> {
-    use gyroxide_validate::npy;
-    let state_path = dir.join("state.json");
-    let state: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(&state_path).with_context(|| format!("reading {}", state_path.display()))?,
-    )?;
-    let step = state["step"].as_u64().context("checkpoint step")? as usize;
-    let t = state["t"].as_f64().context("checkpoint t")?;
-    let x = npy::read(dir.join("x.npy"))?.rows3().context("x.npy")?;
-    let v = npy::read(dir.join("v.npy"))?.rows3().context("v.npy")?;
-    let g = npy::read(dir.join("growth_prev.npy"))?.data;
-    if x.len() != sim.mesh.n_nodes() || g.len() != sim.mesh.n_tets() {
-        bail!("checkpoint does not match the mesh");
-    }
-    sim.restore(&x, &v, &g, t, step);
-    Ok((step, t))
+    let c = Checkpoint::load(dir, sim.mesh.n_nodes(), sim.mesh.n_tets())?;
+    sim.restore(&c.x, &c.v, &c.growth, c.t, c.step);
+    Ok((c.step, c.t))
 }
 
 #[allow(clippy::too_many_arguments)]

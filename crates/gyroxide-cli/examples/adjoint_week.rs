@@ -108,6 +108,49 @@ use std::time::Instant;
 #[path = "reparam/mod.rs"]
 mod reparam;
 
+/// Relative residual of the adjoint CG above which the gradient is reported as unresolved (or `--cg-tol` if larger).
+const GRADIENT_RES: f64 = 1e-2;
+
+/// Residuals of the adjoint solves of a fit: an unresolved gradient does not stop the fit (the line search still
+/// checks the decrease of the cost), but its stopping criterion then proves no optimum.
+#[derive(Default)]
+struct GradientLog {
+    solves: usize,
+    unresolved: usize,
+    worst: f64,
+    /// Residual of the last solve: the gradient at the last accepted iterate.
+    last: f64,
+    limit: f64,
+}
+
+impl GradientLog {
+    fn new(cg_tol: f64) -> Self {
+        Self {
+            limit: GRADIENT_RES.max(cg_tol),
+            ..Self::default()
+        }
+    }
+
+    fn record(&mut self, what: &str, it: usize, res: f64, cap: usize) {
+        self.solves += 1;
+        self.last = res;
+        self.worst = self.worst.max(res);
+        if self.last_unresolved() {
+            self.unresolved += 1;
+            let why = if it >= cap {
+                "iteration cap (--cg)"
+            } else {
+                "negative curvature or non-finite residual"
+            };
+            println!("WARNING {what}: gradient not resolved, CG stopped after {it} it with residual {res:.1e}: {why}");
+        }
+    }
+
+    fn last_unresolved(&self) -> bool {
+        self.last > self.limit
+    }
+}
+
 struct Problem {
     sim: Simulation,
     /// Same mesh and parameters on the autodiff device (reverse-mode passes).
@@ -2332,6 +2375,7 @@ fn main() {
         }
         let (ls, lr, gx) = p.loss(&x, &theta);
         let (g, it, res) = p.gradient(&x, &theta, &gx, sigma, cg);
+        GradientLog::new(p.cg_tol).record("grad-out", it, res, cg);
         let n_inv = p.n_inverted(&x, &theta);
         npy::write_f64(dir.join("grad.npy"), &[g.len()], &g).unwrap();
         save_rows(dir.join("x.npy"), &x);
@@ -2958,6 +3002,8 @@ fn main() {
 
     let tg = Instant::now();
     let (mut g, it, res) = p.gradient(&x, &theta, &gx, sigma, cg);
+    let mut grads = GradientLog::new(p.cg_tol);
+    grads.record("start", it, res, cg);
     let gnorm = g.iter().map(|v| v * v).sum::<f64>().sqrt();
     println!(
         "gradient: CG {it} it (residual {res:.1e}), |g| {gnorm:.3e}, {:.1}s",
@@ -3609,7 +3655,8 @@ fn main() {
             p.set_level(level);
             hist.clear();
             (ls, lr, gx) = p.loss(&x, &theta);
-            let (gn, _, _) = p.gradient(&x, &theta, &gx, sigma, cg);
+            let (gn, it, res) = p.gradient(&x, &theta, &gx, sigma, cg);
+            grads.record(&format!("level {li}"), it, res, cg);
             g = gn;
             best_loss = (ls + lr, theta.clone(), x.clone(), k);
         }
@@ -3747,6 +3794,7 @@ fn main() {
                 break;
             }
             let (gn, it, res) = p.gradient(&xn, &tn, &parts.2, sigma, cg);
+            grads.record(&format!("iter {k}"), it, res, cg);
             if !gn.iter().all(|v| v.is_finite()) {
                 println!("iter {k}: non-finite gradient, stopping (accepted step kept)");
                 theta = tn;
@@ -3798,8 +3846,13 @@ fn main() {
             if ftol > 0.0 && hist_f.len() > 5 {
                 let old = hist_f[hist_f.len() - 6];
                 if (old - (ls + lr)) / old.abs() < ftol {
+                    let what = if grads.last_unresolved() {
+                        "stopped on a cost plateau with an unresolved gradient, NOT converged"
+                    } else {
+                        "converged"
+                    };
                     println!(
-                        "iter {k}: converged (relative decrease {:.2e} over 5 iterations < {ftol:.0e})",
+                        "iter {k}: {what} (relative decrease {:.2e} over 5 iterations < {ftol:.0e})",
                         (old - (ls + lr)) / old.abs()
                     );
                     break 'levels;
@@ -3808,6 +3861,27 @@ fn main() {
         }
         hist_f.clear();
     }
+    println!(
+        "adjoint: {} of {} gradients not resolved (residual > {:.0e}), worst {:.1e}, last {:.1e}{}",
+        grads.unresolved,
+        grads.solves,
+        grads.limit,
+        grads.worst,
+        grads.last,
+        if grads.last_unresolved() {
+            "; WARNING: the end of this fit proves no optimum"
+        } else {
+            ""
+        }
+    );
+    std::fs::write(
+        out.join("adjoint.json"),
+        serde_json::json!({ "solves": grads.solves, "unresolved": grads.unresolved, "limit": grads.limit,
+                            "worst_residual": grads.worst, "last_residual": grads.last,
+                            "last_resolved": !grads.last_unresolved() })
+        .to_string(),
+    )
+    .unwrap();
     if levels.len() > 1 {
         // Final loss at every level, for the report.
         let report: Vec<String> = levels
