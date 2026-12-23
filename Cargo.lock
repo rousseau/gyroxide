@@ -6171,7 +6171,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 [[package]]
 name = "surfoxide-check"
 version = "0.1.0"
-source = "git+https://github.com/rousseau/surfoxide?rev=347ae37d06c1eb313792c55418f3164adb059bfb#347ae37d06c1eb313792c55418f3164adb059bfb"
+source = "git+https://github.com/rousseau/surfoxide?rev=171722ef20837c940d7edc86a9af1b87863f4902#171722ef20837c940d7edc86a9af1b87863f4902"
 dependencies = [
  "rayon",
  "robust",
@@ -6182,12 +6182,12 @@ dependencies = [
 [[package]]
 name = "surfoxide-core"
 version = "0.1.0"
-source = "git+https://github.com/rousseau/surfoxide?rev=347ae37d06c1eb313792c55418f3164adb059bfb#347ae37d06c1eb313792c55418f3164adb059bfb"
+source = "git+https://github.com/rousseau/surfoxide?rev=171722ef20837c940d7edc86a9af1b87863f4902#171722ef20837c940d7edc86a9af1b87863f4902"
 
 [[package]]
 name = "surfoxide-io"
 version = "0.1.0"
-source = "git+https://github.com/rousseau/surfoxide?rev=347ae37d06c1eb313792c55418f3164adb059bfb#347ae37d06c1eb313792c55418f3164adb059bfb"
+source = "git+https://github.com/rousseau/surfoxide?rev=171722ef20837c940d7edc86a9af1b87863f4902#171722ef20837c940d7edc86a9af1b87863f4902"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -6201,7 +6201,7 @@ dependencies = [
 [[package]]
 name = "surfoxide-metrics"
 version = "0.1.0"
-source = "git+https://github.com/rousseau/surfoxide?rev=347ae37d06c1eb313792c55418f3164adb059bfb#347ae37d06c1eb313792c55418f3164adb059bfb"
+source = "git+https://github.com/rousseau/surfoxide?rev=171722ef20837c940d7edc86a9af1b87863f4902#171722ef20837c940d7edc86a9af1b87863f4902"
 dependencies = [
  "robust",
  "surfoxide-core",
@@ -6210,7 +6210,7 @@ dependencies = [
 [[package]]
 name = "surfoxide-remesh"
 version = "0.1.0"
-source = "git+https://github.com/rousseau/surfoxide?rev=347ae37d06c1eb313792c55418f3164adb059bfb#347ae37d06c1eb313792c55418f3164adb059bfb"
+source = "git+https://github.com/rousseau/surfoxide?rev=171722ef20837c940d7edc86a9af1b87863f4902#171722ef20837c940d7edc86a9af1b87863f4902"
 dependencies = [
  "surfoxide-check",
  "surfoxide-core",
