@@ -88,7 +88,8 @@ python3 tools/render_surfaces.py week23.png out/week23_3M/surface_0000000.vtk \
 ```
 
 `--checkpoint-every N` écrit un point de reprise ; `--resume <dossier>` repart
-de là (reprise vérifiée exacte au bit près).
+de là (reprise vérifiée exacte au bit près). Un état non fini n'est jamais écrit : le run s'arrête en erreur et le
+dernier point de reprise reste en place. Avec `--bids`, la reprise garde les lignes de `sequence.tsv` jusqu'au pas repris.
 
 ## Tableau de bord d'un run (`gyroxide eval`)
 

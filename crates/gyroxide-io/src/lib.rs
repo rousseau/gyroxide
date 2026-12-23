@@ -229,6 +229,26 @@ impl SequenceWriter {
         })
     }
 
+    /// Reprend `sequence.tsv` au pas `step` : les lignes jusqu'à ce pas compris sont gardées (et rendues), celles
+    /// d'après, que le run repris refera, sont retirées. Sans fichier, comme [`SequenceWriter::create`].
+    /// Un fichier illisible n'est pas remplacé : erreur.
+    pub fn resume(path: &Path, step: u64) -> Result<(Self, Vec<SequenceRow>)> {
+        if !path.exists() {
+            return Ok((Self::create(path)?, Vec::new()));
+        }
+        let mut rows = lire_sequence(path)?;
+        rows.retain(|r| r.step <= step);
+        // écrit à côté puis renommé : une interruption laisse l'ancien fichier entier
+        let tmp = path.with_extension("tsv.tmp");
+        let mut w = Self::create(&tmp)?;
+        for r in &rows {
+            w.append(r)?;
+        }
+        std::fs::rename(&tmp, path).map_err(|e| Error::io(path, e))?;
+        w.path = path.to_path_buf();
+        Ok((w, rows))
+    }
+
     pub fn append(&mut self, row: &SequenceRow) -> Result<()> {
         writeln!(self.file, "{}", row.tsv()).map_err(|e| Error::io(&self.path, e))?;
         self.file.sync_data().map_err(|e| Error::io(&self.path, e))
@@ -458,6 +478,21 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("\tn/a\t"), "valeur inconnue écrite n/a");
+        // reprise au pas 400 : la ligne 500 est retirée, la suite s'ajoute après la ligne 0
+        let (mut w, gardees) = SequenceWriter::resume(&p, 400).unwrap();
+        assert_eq!(gardees, [row(0, "a.surf.gii", None)]);
+        w.append(&row(450, "c.surf.gii", None)).unwrap();
+        let pas = |p: &Path| lire_sequence(p).unwrap().iter().map(|r| r.step).collect::<Vec<_>>();
+        assert_eq!(pas(&p), [0, 450]);
+        // la ligne du pas de reprise est gardée ; sans fichier, un nouveau est créé
+        assert_eq!(SequenceWriter::resume(&p, 450).unwrap().1.len(), 2);
+        let neuf = d.join("neuf.tsv");
+        assert!(SequenceWriter::resume(&neuf, 450).unwrap().1.is_empty());
+        assert!(pas(&neuf).is_empty());
+        // fichier illisible : erreur, contenu intact
+        std::fs::write(&p, "step\tfile\nx\ta.gii\n").unwrap();
+        assert!(SequenceWriter::resume(&p, 450).is_err());
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "step\tfile\nx\ta.gii\n");
         // fichier d'un autre outil : colonnes dans un autre ordre, colonnes manquantes
         std::fs::write(&p, "file\tstep\n x.gii \t7\n").unwrap();
         let s = lire_sequence(&p).unwrap();

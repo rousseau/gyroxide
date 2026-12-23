@@ -764,6 +764,8 @@ impl BidsRun {
             .mesh
             .as_deref()
             .context("--bids needs --mesh (initial state; the default .vtu of surfoxide awaits surfoxide#3)")?;
+        // read first: a missing checkpoint must stop the run before anything is written
+        let resumed = args.resume.as_deref().map(checkpoint_state).transpose()?;
         let d = surfoxide_io::bids::derivative_dir(
             root,
             args.output_dir.as_deref(),
@@ -803,7 +805,14 @@ impl BidsRun {
             message: None,
         };
         gyroxide_io::ecrire_status(&status_path, &status)?;
-        let sequence = SequenceWriter::create(&dir.join(contrat::FICHIER_SEQUENCE))?;
+        let sequence_path = dir.join(contrat::FICHIER_SEQUENCE);
+        let (sequence, kept) = match resumed {
+            Some((step, _)) => SequenceWriter::resume(&sequence_path, step as u64)?,
+            None => (SequenceWriter::create(&sequence_path)?, Vec::new()),
+        };
+        if let Some((step, _)) = resumed {
+            println!("  sequence.tsv: {} surface(s) kept up to step {step}", kept.len());
+        }
         Ok(Self {
             dir,
             prefix: d.prefix,
@@ -811,7 +820,7 @@ impl BidsRun {
             status_path,
             status,
             sequence,
-            last_written: None,
+            last_written: kept.last().map(|r| r.step as usize),
         })
     }
 
@@ -830,6 +839,10 @@ impl BidsRun {
         let v = surface.write_gifti(&self.dir.join(&file), &s.x)?;
         let wfile = gyroxide_io::white_surface_name(&self.prefix, self.hemi, step as u64);
         white.write(params, t, &s.x, &self.dir.join(wfile))?;
+        if self.last_written == Some(step) {
+            // first step after --resume: its line was kept
+            return Ok(());
+        }
         self.sequence.append(&SequenceRow {
             step: step as u64,
             time: Some(t),
@@ -955,13 +968,22 @@ impl TraceSink for Outputs<'_> {
     }
 }
 
+/// Writes the state in `<dir>.tmp`, then puts it in place of `dir`. A state with a non-finite value is refused,
+/// so that the last usable checkpoint stays in place.
 fn save_checkpoint(sim: &Simulation, dir: &std::path::Path) -> Result<()> {
     use gyroxide_validate::npy;
+    let (x, v, g) = (sim.positions(), sim.v.to_rows(), sim.growth_state());
+    if x.iter().chain(&v).flatten().chain(&g).any(|c| !c.is_finite()) {
+        bail!(
+            "non-finite state at step {}: checkpoint not written, {} left as it was",
+            sim.step,
+            dir.display()
+        );
+    }
     let tmp = dir.with_extension("tmp");
     std::fs::create_dir_all(&tmp)?;
-    npy::write_rows3(tmp.join("x.npy"), &sim.positions())?;
-    npy::write_rows3(tmp.join("v.npy"), &sim.v.to_rows())?;
-    let g = sim.growth_state();
+    npy::write_rows3(tmp.join("x.npy"), &x)?;
+    npy::write_rows3(tmp.join("v.npy"), &v)?;
     npy::write_f64(tmp.join("growth_prev.npy"), &[g.len()], &g)?;
     std::fs::write(
         tmp.join("state.json"),
@@ -974,14 +996,20 @@ fn save_checkpoint(sim: &Simulation, dir: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
-fn load_checkpoint(sim: &mut Simulation, dir: &std::path::Path) -> Result<(usize, f64)> {
-    use gyroxide_validate::npy;
+/// Step and time of a checkpoint.
+fn checkpoint_state(dir: &std::path::Path) -> Result<(usize, f64)> {
     let state_path = dir.join("state.json");
     let state: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(&state_path).with_context(|| format!("reading {}", state_path.display()))?,
     )?;
     let step = state["step"].as_u64().context("checkpoint step")? as usize;
     let t = state["t"].as_f64().context("checkpoint t")?;
+    Ok((step, t))
+}
+
+fn load_checkpoint(sim: &mut Simulation, dir: &std::path::Path) -> Result<(usize, f64)> {
+    use gyroxide_validate::npy;
+    let (step, t) = checkpoint_state(dir)?;
     let x = npy::read(dir.join("x.npy"))?.rows3().context("x.npy")?;
     let v = npy::read(dir.join("v.npy"))?.rows3().context("v.npy")?;
     let g = npy::read(dir.join("growth_prev.npy"))?.data;
@@ -1166,6 +1194,38 @@ fn run_on(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A diverged state never replaces the last usable checkpoint.
+    #[test]
+    #[allow(deprecated)] // burn-ndarray is deprecated since Burn 0.22 (Device::flex() replaces it)
+    fn non_finite_state_keeps_the_previous_checkpoint() {
+        let root = std::env::temp_dir().join(format!("gyroxide-checkpoint-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("checkpoint");
+        let mesh = gyroxide_mesh::generate::voxel_ball(3, 1.0);
+        let params = gyroxide_model::presets::Preset::Tallinen2016.params();
+        let mut sim = Simulation::new(mesh, params, Device::ndarray()).unwrap();
+        save_checkpoint(&sim, &dir).unwrap();
+        let (x, v, g) = (sim.positions(), sim.v.to_rows(), sim.growth_state());
+        let mut bad_x = x.clone();
+        bad_x[0][1] = f64::NAN;
+        let mut bad_v = v.clone();
+        bad_v[2][0] = f64::INFINITY;
+        let mut bad_g = g.clone();
+        bad_g[1] = f64::NAN;
+        for (x, v, g) in [(&bad_x, &v, &g), (&x, &bad_v, &g), (&x, &v, &bad_g)] {
+            sim.restore(x, v, g, 0.5, 100);
+            let e = save_checkpoint(&sim, &dir).unwrap_err().to_string();
+            assert!(e.contains("non-finite state at step 100"), "{e}");
+        }
+        assert_eq!(
+            load_checkpoint(&mut sim, &dir).unwrap().0,
+            0,
+            "the first checkpoint is still there"
+        );
+        assert_eq!(sim.positions(), x);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     /// `auto` picks CUDA only when built with it and an NVIDIA driver is loaded, else wgpu; explicit choices are kept.
     #[test]
