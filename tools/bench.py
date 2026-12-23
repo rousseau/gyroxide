@@ -434,6 +434,8 @@ def label_passe(m, passe):
         lab = lab + "k" + str(m["_kinv"]).replace(".", "")
     if m.get("_pas") is not None:
         lab = lab + "s" + str(m["_pas"]).replace(".", "")
+    if m.get("_mu") is not None:
+        lab = lab + "m" + f"{m['_mu']:g}".replace(".", "")
     if m.get("_trace"):
         lab = lab + "tr"
     return lab if passe <= 1 else f"{lab}p{passe}"
@@ -522,19 +524,22 @@ def config_loi(m, travail):
     """Loi de la simulation : simulation.toml (jeu), simulation-<variante>.toml, et pour une résolution (`--resolution`)
     <préfixe>.toml, copie de la précédente au premier usage, que `caler` recale séparément (le calage dépend du maillage)."""
     base = config_variante(m, travail) if m.get("_variante") else config_simulation(m, travail)
-    kinv, pas = m.get("_kinv"), m.get("_pas")
+    kinv, pas, mu = m.get("_kinv"), m.get("_pas"), m.get("_mu")
     if m.get("_resolution") is not None:
-        mk = {k: v for k, v in m.items() if k not in ("_kinv", "_pas")}
+        mk = {k: v for k, v in m.items() if k not in ("_kinv", "_pas", "_mu")}
         p = dossier_jeu(m, travail) / f"{prefixe(mk)}.toml"
         if not p.is_file():
             shutil.copy(base, p)
         base = p
-    if kinv is None and pas is None:
+    if kinv is None and pas is None and mu is None:
         return base
     # essais E142 : copie de la loi courante (calée), seule la pénalité d'inversion ou le pas de temps change
     p = dossier_jeu(m, travail) / f"{prefixe(m)}.toml"
     if not p.is_file():
         texte = base.read_text()
+        if mu is not None:
+            g = re.search(r"(?m)^mu_gray\s*=\s*([0-9.eE+-]+)", texte)
+            texte = re.sub(r"(?m)^mu_gray\s*=.*$", f"mu_gray = {float(g[1]) * mu:g}  # essai : x{mu:g}", texte)
         for cle, val, section in (("k_inverted", kinv, "[material]"), ("step_factor", pas, "[dynamics]")):
             if val is None:
                 continue
@@ -566,6 +571,8 @@ def prefixe(m):
         pre += "-k" + str(m["_kinv"]).replace(".", "")
     if m.get("_pas") is not None:
         pre += "-s" + str(m["_pas"]).replace(".", "")
+    if m.get("_mu") is not None:
+        pre += "-m" + f"{m['_mu']:g}".replace(".", "")
     return pre
 
 
@@ -801,6 +808,9 @@ def main(argv=None):
     ap.add_argument("--resolution", type=float, help="sensibilité au maillage : arêtes surfx de l'âge de départ en mm "
                     "(sorties sous <jeu>/res-<e>, run <label>r<e>) ; loi courante (ou de la variante)")
     ap.add_argument("--passe", type=int, default=1, help="passe de calage (executer, measure, caler ; run-<label>p<n>)")
+    ap.add_argument("--mu", type=float, help="essai du rapport de raideur cortex / cœur (23 décembre) : [material] mu_gray "
+                    "multiplié par ce facteur dans la loi courante ; fichiers <préfixe>-m<f>, run <label>m<f>")
+    ap.add_argument("--temoin", action="store_true", help="affiche le témoin de calage (cale…ok) de chaque manifeste et s'arrête")
     ap.add_argument("--nom", action="store_true", help="affiche le nom du jeu de chaque manifeste et s'arrête")
     args = ap.parse_args(argv)
     try:
@@ -812,6 +822,8 @@ def main(argv=None):
                 m["_kinv"] = args.kinv
             if args.pas is not None:
                 m["_pas"] = args.pas
+            if args.mu is not None:
+                m["_mu"] = args.mu
             if args.trace_every:
                 m["_trace"] = args.trace_every
         if args.variante:
@@ -828,6 +840,10 @@ def main(argv=None):
     if args.nom:
         for m in ms:
             print(m["jeu"]["nom"])
+        return 0
+    if args.temoin:
+        for m in ms:
+            print(fichier_cale(m, args.travail).name)
         return 0
     if args.verifier:
         for m in ms:

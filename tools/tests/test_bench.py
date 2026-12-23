@@ -268,6 +268,13 @@ class Calage(unittest.TestCase):
             p = bench.config_loi(m, d)
             self.assertEqual(p.name, "simulation-r035-s00125.toml")
             self.assertIn("step_factor = 0.0125", p.read_text())
+            del m["_pas"]
+            m["_mu"] = 3.0
+            (j / "simulation-r035.toml").write_text("[material]\nmu_gray = 1.0\n\n" + (j / "simulation-r035.toml").read_text())
+            p = bench.config_loi(m, d)
+            self.assertEqual(p.name, "simulation-r035-m3.toml")
+            self.assertIn("mu_gray = 3  # essai", p.read_text())
+            self.assertEqual(bench.fichier_cale(m, d).name, "cale-r035-m3.ok")
 
     def test_variante_h_variable(self):
         import tempfile

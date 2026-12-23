@@ -30,6 +30,8 @@ def main():
         m["_variante"] = {"nom": v.replace(".", "").replace("-", "a"), "facteur_h": float(f[0])}
         if len(f) > 1:
             m["_variante"]["facteur_h_fin"] = float(f[1])
+    if "--mu" in args:
+        m["_mu"] = float(args[args.index("--mu") + 1])  # essai du rapport de raideur (run <label>m<f>)
     if "--pas" in args:
         m["_pas"] = float(args[args.index("--pas") + 1])  # essai du pas de temps (run <label>s<f>)
     if "--kinv" in args:
