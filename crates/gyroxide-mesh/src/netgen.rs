@@ -80,5 +80,6 @@ pub fn write(mesh: &TetMesh, path: impl AsRef<Path>) -> Result<(), MeshError> {
     for f in &mesh.faces {
         writeln!(w, "1 {} {} {}", f[0] + 1, f[1] + 1, f[2] + 1)?;
     }
+    w.flush()?; // an error on the last buffer (disk full) is lost otherwise
     Ok(())
 }

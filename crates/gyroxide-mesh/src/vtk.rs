@@ -25,7 +25,9 @@ pub fn write_surface(
     for f in &mesh.faces {
         writeln!(w, "3 {} {} {}", f[0], f[1], f[2])?;
     }
-    write_point_data(&mut w, positions.len(), point_data)
+    write_point_data(&mut w, positions.len(), point_data)?;
+    // Without it, an error on the last buffer (disk full) is lost when `w` is dropped.
+    w.flush()
 }
 
 /// Writes the full tetrahedral mesh.
@@ -52,7 +54,9 @@ pub fn write_volume(
     for _ in &mesh.tets {
         writeln!(w, "10")?;
     }
-    write_point_data(&mut w, positions.len(), point_data)
+    write_point_data(&mut w, positions.len(), point_data)?;
+    // Without it, an error on the last buffer (disk full) is lost when `w` is dropped.
+    w.flush()
 }
 
 fn write_point_data(w: &mut impl Write, n: usize, point_data: &[(&str, &[f64])]) -> std::io::Result<()> {
