@@ -25,6 +25,9 @@ pub const FICHIER_STATUS: &str = "status.json";
 pub const FICHIER_SEQUENCE: &str = "sequence.tsv";
 /// Suffixe d'une surface simulée, dans le dossier du run ; `{step}` : 7 chiffres.
 pub const SURFACE_SIMULEE: &str = "_hemi-{hemi}_desc-sim_step-{step}_pial.surf.gii";
+/// Suffixe de la surface blanche simulée au pas `step` (E144) : interface entre la couche corticale et le noyau du
+/// maillage, écrite à côté de chaque surface piale simulée.
+pub const BLANCHE_SIMULEE: &str = "_hemi-{hemi}_desc-sim_step-{step}_white.surf.gii";
 
 /// `suffixe` pour l'hémisphère `hemi` (`L` ou `R`).
 pub fn avec_hemi(suffixe: &str, hemi: char) -> String {
@@ -41,6 +44,11 @@ pub fn suffixe_surface_simulee(hemi: char, step: u64) -> String {
     avec_hemi(SURFACE_SIMULEE, hemi).replace("{step}", &format!("{step:07}"))
 }
 
+/// Suffixe de la surface blanche simulée au pas `step`.
+pub fn suffixe_blanche_simulee(hemi: char, step: u64) -> String {
+    avec_hemi(BLANCHE_SIMULEE, hemi).replace("{step}", &format!("{step:07}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -52,6 +60,10 @@ mod tests {
         assert_eq!(
             suffixe_surface_simulee('R', 20),
             "_hemi-R_desc-sim_step-0000020_pial.surf.gii"
+        );
+        assert_eq!(
+            suffixe_blanche_simulee('L', 20),
+            "_hemi-L_desc-sim_step-0000020_white.surf.gii"
         );
         assert_eq!(avec_hemi(ENTREE_PIALE, 'L'), "_hemi-L_pial.surf.gii");
         assert_eq!(avec_hemi(ENTREE_BLANCHE, 'L'), "_hemi-L_white.surf.gii");

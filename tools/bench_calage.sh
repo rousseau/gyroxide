@@ -7,6 +7,8 @@
 # le calage dépendant du maillage (E133, 18 décembre) ; la passe 1 d'un essai à la même résolution est reprise si elle est finie.
 # À lancer par bin/lance (worktree du calcul, cible cargo partagée) :
 #   bin/lance <machine> oxide/gyroxide -b <branche> --nom calage-<jeu> -- 'bash tools/bench_calage.sh benchmarks/<jeu>.toml 3'
+# Code de sortie : 0 seulement si la loi est calée ; 5 si une étape échoue, dont le calage quand un âge n'a pas de mesure ;
+# 6 après N passes sans atteindre 5 %.
 # Données : $OXIDE_BENCH/<jeu> (défaut ~/scratch/oxide-bench-jeux), rapatriées de garage:dev-oxide/bench/<jeu> si absentes ;
 # sorties renvoyées sur Garage après chaque passe.
 set -u
@@ -31,11 +33,11 @@ fi
 for p in $(seq 1 "$N"); do
     echo "== $(date -u +%FT%TZ) $J ${V:-loi du jeu} passe $p"
     python3 tools/bench.py "$M" "${VA[@]}" --passe "$p" --etapes executer || exit 4
-    python3 tools/bench.py "$M" "${VA[@]}" --passe "$p" --etapes measure,caler,report --envoi || exit 5
+    python3 tools/bench.py "$M" "${VA[@]}" --passe "$p" --etapes measure,caler,qc,report --envoi || exit 5
     if [ -f "$W/$J/$OK" ]; then
         echo "== $(date -u +%FT%TZ) $J ${V:-} calé : $(cat "$W/$J/$OK")"
         exit 0
     fi
 done
 echo "== $(date -u +%FT%TZ) $J : $N passes sans atteindre 5 % (voir $W/$J/simulation*_p$N.tsv)"
-exit 0
+exit 6  # non calé : les calculs qui en dépendent (bin/lance --apres) ne partent pas

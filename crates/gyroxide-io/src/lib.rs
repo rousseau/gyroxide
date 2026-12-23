@@ -310,6 +310,11 @@ pub fn surface_name(prefix: &str, hemi: char, step: u64) -> String {
     format!("{prefix}{}", contrat::suffixe_surface_simulee(hemi, step))
 }
 
+/// Nom de la surface blanche simulée au pas `step` (E144) : `<prefix>_hemi-<H>_desc-sim_step-<7 chiffres>_white.surf.gii`.
+pub fn white_surface_name(prefix: &str, hemi: char, step: u64) -> String {
+    format!("{prefix}{}", contrat::suffixe_blanche_simulee(hemi, step))
+}
+
 // ------------------------------------------------------------------------------------------------
 // dataset_description.json
 

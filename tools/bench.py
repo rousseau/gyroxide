@@ -2,7 +2,7 @@
 """Benchmark de gyroxide : une chaîne unique pour tous les jeux (atlas dHCP, CRL, macaque, furet, Babofet…), décrite par un
 manifeste TOML par jeu (benchmarks/<jeu>.toml ; spécification : docs/benchmark.md). `gyroxide bench` appelle ce script.
 
-    python3 tools/bench.py <manifeste.toml> [--etapes plan,fetch,bids,surfaces,mesh,simulate,measure,report]
+    python3 tools/bench.py <manifeste.toml> [--etapes plan,fetch,bids,surfaces,mesh,simulate,measure,qc,report]
         [--travail <dossier>] [--machine pgx] [--envoi]
     python3 tools/bench.py --verifier benchmarks/*.toml
 
@@ -20,7 +20,10 @@ manifeste TOML par jeu (benchmarks/<jeu>.toml ; spécification : docs/benchmark.
             correspondance de sommets ; `cible = "atlas_dhcp"` ; contrôle des surfaces contre `surfaces.controle`, ICP rigide,
             controle.tsv) ; comparées à la référence du manifeste s'il y en a une
   caler     calage de la loi après la passe n : (1 + a_k) x sqrt(A_atlas / A_sim) à chaque âge ; cale.ok sous 5 % d'écart
-  report    tableau TSV par âge (<travail>/<jeu>/rapport.tsv) ; --envoi copie <travail>/<jeu> (hors source) sur Garage
+  qc        bilan qualité (tools/bench_qc.py) : <travail>/<jeu>/qc/qc.tsv, un verdict OK/ALERTE/ECHEC par contrôle et par
+            étape (segmentation, surfaces, maillage, calage, simulation), qc/resume.tsv, qc/planche.png
+  report    tableau TSV par âge (<travail>/<jeu>/rapport.tsv, colonne qc : pire verdict de l'âge) et résumé du bilan
+            qualité ; --envoi copie <travail>/<jeu> (hors source) sur Garage
 
 Temps : t = (âge - âge_0) / (âge_1 - âge_0), âge_0 et âge_1 les bornes `temps.debut`, `temps.fin` du manifeste, dans l'unité
 du jeu (SG, JG jours de gestation, JPN jours postnatals) ; pour dHCP (SG 21 à 36), c'est t = (SG - 21) / 15 de la chaîne.
@@ -29,6 +32,7 @@ import argparse
 import csv
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
@@ -41,7 +45,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 UNITES = {"SG": "semaines de gestation", "JG": "jours de gestation", "JPN": "jours postnatals"}
-ETAPES = ["plan", "fetch", "bids", "surfaces", "mesh", "simulate", "executer", "measure", "caler", "report"]
+ETAPES = ["plan", "fetch", "bids", "surfaces", "mesh", "simulate", "executer", "measure", "caler", "qc", "report"]
 STATUTS = {"valide", "brouillon"}
 # Cible des tables de labels : la segmentation d'entrée de `surfx run --bids` (BOUNTI-19, table `bounti19` de
 # surfoxide-mask), `derivatives/medx-bounti/sub-X/ses-Y/anat/sub-X_ses-Y_desc-bounti_dseg.nii.gz`. Une classe latéralisée
@@ -132,16 +136,27 @@ def choisir_participant(m, pid=None):
     d = m["donnees"]
     if "participants" not in d:
         return m
+    loc = copie_locale(m)
+
     def lire_tsv(chemin):
-        t = subprocess.run(["rclone", "cat", f"{d['source']}/{chemin}"], capture_output=True, text=True, check=True).stdout
+        if loc is not None:  # source préparée sur la machine (cohorte : données sous accord jamais copiées sur Garage)
+            t = (loc / chemin).read_text()
+        else:
+            t = subprocess.run(["rclone", "cat", f"{d['source']}/{chemin}"], capture_output=True, text=True,
+                               check=True).stdout
         return list(csv.DictReader(t.splitlines(), delimiter="\t"))
     ids = [r["participant_id"].removeprefix("sub-") for r in lire_tsv(d["participants"])]
+    if not ids:
+        sys.exit(f"aucun participant dans {d['participants']} (source {loc or d['source']})")
     pid = pid or ids[0]
     if pid not in ids:
         sys.exit(f"participant {pid} absent de {d['participants']} ({len(ids)} participants)")
     seances = lire_tsv(d["seances"].format(participant=pid))
     m["_participant"] = pid
-    m["_seances"] = {int(round(float(r["gestational_age"]))): r["session_id"].removeprefix("ses-") for r in seances}
+    col = d.get("age_colonne", "gestational_age")
+    m["_seances"] = {int(round(float(r[col]))): r["session_id"].removeprefix("ses-") for r in seances}
+    if len(m["_seances"]) != len(seances):
+        sys.exit(f"participant {pid} : deux séances au même âge entier (colonne {col}) ; prendre une unité plus fine")
     m["temps"]["ages"] = sorted(m["_seances"])
     m["jeu"]["nom"] = f"{m['jeu']['nom']}-{pid}"
     if "inclure" in d:
@@ -225,14 +240,19 @@ def dossier_jeu(m, travail):
     return Path(travail) / m["jeu"]["nom"]
 
 
-def source_locale(m, travail):
+def copie_locale(m):
+    """Copie locale de la source (`donnees.local`, variables d'environnement développées), si elle existe ; sinon None."""
     loc = m["donnees"].get("local")
     if loc:
         p = Path(os.path.expandvars(loc)).expanduser()
         p = p if p.is_absolute() else ROOT / p
         if p.is_dir():
             return p
-    return dossier_jeu(m, travail) / "source"
+    return None
+
+
+def source_locale(m, travail):
+    return copie_locale(m) or dossier_jeu(m, travail) / "source"
 
 
 def commandes(m, travail, machine):
@@ -322,13 +342,16 @@ def bids(m, travail):
         anat.mkdir(parents=True, exist_ok=True)
         seg.mkdir(parents=True, exist_ok=True)
         ctx = contexte(m, a)
-        t2, lab = nib.load(src / motif(vol["t2w"], a, **ctx)), nib.load(src / motif(vol["labels"], a, **ctx))
-        aff_t2, aff_lab = t2.affine, lab.affine
+        lab = nib.load(src / motif(vol["labels"], a, **ctx))
+        # T2w facultatif : `surfx run` ne lit que la segmentation (cohorte : images sous accord laissées où elles sont)
+        t2 = nib.load(src / motif(vol["t2w"], a, **ctx)) if vol.get("t2w") else None
+        aff_t2, aff_lab = (t2.affine if t2 is not None else None), lab.affine
         if vol.get("echelle_mirtk"):
             # atlas dans un espace commun mis à l'échelle (dHCP volumétrique) : retour à la taille native de l'âge
             inv = np.diag(list(1.0 / echelle_mirtk(src / motif(vol["echelle_mirtk"], a))) + [1.0])
-            aff_t2, aff_lab = inv @ aff_t2, inv @ aff_lab
-        nib.save(nib.Nifti1Image(np.asanyarray(t2.dataobj), aff_t2), anat / f"sub-{jeu}_ses-{a}_T2w.nii.gz")
+            aff_t2, aff_lab = (inv @ aff_t2 if t2 is not None else None), inv @ aff_lab
+        if t2 is not None:
+            nib.save(nib.Nifti1Image(np.asanyarray(t2.dataobj), aff_t2), anat / f"sub-{jeu}_ses-{a}_T2w.nii.gz")
         out = remapper(np.rint(lab.get_fdata()).astype(int), table, aff_lab)
         nib.save(nib.Nifti1Image(out, aff_lab), seg / f"sub-{jeu}_ses-{a}_desc-bounti_dseg.nii.gz")
     print(f"bids : {len(m['temps']['ages'])} séances dans {d}")
@@ -517,7 +540,14 @@ def executer(m, travail, passe):
     if (st.parent).is_dir():
         shutil.rmtree(st.parent)  # passe interrompue : on la refait
     print("executer : " + " ".join(args), flush=True)
-    return subprocess.run(args).returncode
+    # sortie de gyroxide recopiée dans journaux/run-<label>.log : diagnostics finaux (éléments retournés) pour l'étape qc
+    (dossier_jeu(m, travail) / "journaux").mkdir(parents=True, exist_ok=True)
+    with open(dossier_jeu(m, travail) / "journaux" / f"run-{label_passe(m, passe)}.log", "w") as log:
+        proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+        for ln in proc.stdout:
+            sys.stdout.write(ln)
+            log.write(ln)
+        return proc.wait()
 
 
 def config_loi(m, travail):
@@ -576,16 +606,31 @@ def prefixe(m):
     return pre
 
 
+class MesureIncomplete(Exception):
+    """Mesure d'une passe où il manque des âges : elle ne permet ni de caler la loi ni de la dire calée."""
+
+
+def ages_a_caler(m):
+    """Âges que la simulation doit atteindre : ceux du jeu à partir du maillage de départ, dans les bornes du temps."""
+    a0 = m.get("maillage", {}).get("depart", m["temps"]["ages"][0])
+    return [a for a in m["temps"]["ages"] if a >= a0 and -1e-9 <= temps_normalise(m, a) <= 1 + 1e-9]
+
+
 def caler(m, travail, passe, tolerance=0.05):
     """Calage de la loi après la passe `passe` (décision de François du 16 décembre, « caler a(t) sur l'aire obtenue ») :
     à chaque nœud k (un âge de l'atlas), l'étirement 1 + a_k est multiplié par sqrt(A_atlas / A_sim), l'aire suivant le
     carré de l'étirement ; la loi de la passe est gardée (simulation_p<n>.toml). Écrit cale.ok et ne change rien si l'écart
-    d'aire est sous `tolerance` à chaque âge. Rend l'écart maximal."""
+    d'aire est sous `tolerance` à chaque âge. Rend l'écart maximal. Un âge sans mesure : MesureIncomplete, loi inchangée."""
     d, pre = dossier_jeu(m, travail), prefixe(m)
     tsv = d / f"{pre}_p{passe}.tsv"
     lignes = list(csv.DictReader(open(tsv), delimiter="\t"))
-    ecart = max(abs(float(r["rapport_aire"]) - 1.0) for r in lignes)
     ok = fichier_cale(m, travail)
+    mesures = {r["age"] for r in lignes if math.isfinite(float(r["rapport_aire"]))}
+    manquants = [str(a) for a in ages_a_caler(m) if str(a) not in mesures]
+    if manquants:
+        ok.unlink(missing_ok=True)
+        raise MesureIncomplete(f"passe {passe}, pas de mesure à {len(manquants)} âge(s) : {', '.join(manquants)} ({tsv})")
+    ecart = max(abs(float(r["rapport_aire"]) - 1.0) for r in lignes)
     if ecart < tolerance:
         ok.write_text(f"passe {passe} : écart d'aire maximal {ecart:.3f} < {tolerance}\n")
         print(f"caler : passe {passe}, écart d'aire maximal {ecart:.3f} : calé")
@@ -631,6 +676,14 @@ def mesh(m, travail):
         if r:
             print(f"mesh : échec {r} : {c}")
             return 1
+    # qualité du maillage de départ (lue par l'étape qc) : <maillage>_qualite.json, à côté du .vtu nettoyé
+    sys.path.insert(0, str(ROOT / "tools"))
+    import bench_qc
+    vtu = Path(shlex.split(cmds[-1])[-1])
+    a0, cote = m.get("maillage", {}).get("depart", m["temps"]["ages"][0]), m.get("surfaces", {}).get("cote", "L")
+    rap = bench_qc.rapport_surfx(dossier_jeu(m, travail), participant(m), a0, cote)[1]
+    ep = json.loads(rap.read_text()).get("mean_thickness") if rap.is_file() else None
+    print(f"mesh : qualité {bench_qc.ecrire_qualite(vtu, ep)}")
     return 0
 
 
@@ -645,6 +698,7 @@ def measure(m, travail, passe=1):
     rc = controle_surfaces(m, travail) if m.get("surfaces", {}).get("controle") else 0
     if m.get("simulation", {}).get("label"):
         rc |= mesure_simulation(m, travail, passe)
+    rc |= mesure_plissement(m, travail, passe)
     if mes.get("cible") == "atlas_dhcp":
         return rc | mesure_contre_dhcp(m, travail, d, scorecard)
     if mes.get("ligne_reference") != "persistence":
@@ -697,6 +751,87 @@ def mesure_simulation(m, travail, passe=1):
     return 0
 
 
+def piale_mesuree(m, travail, age):
+    """Surface piale de l'atlas à `age` pour les mesures de plissement : celle de surfx, ou la surface fournie."""
+    surf = m.get("surfaces", {})
+    if surf.get("fournies") and surf.get("piale"):
+        return source_locale(m, travail) / motif(surf["piale"], age, cote=surf.get("cote", "L"))
+    return pial_atlas(m, travail, age)
+
+
+def epaisseur_atlas(m, travail, age):
+    """Épaisseur moyenne de surfx à `age` (thickness.shape.gii, masque du cortex s'il existe), ou None."""
+    import nibabel as nib
+    import numpy as np
+    p = pial_atlas(m, travail, age)
+    th = p.with_name(p.name.replace("_pial.surf.gii", "_thickness.shape.gii"))
+    if not th.is_file():
+        return None
+    x = nib.load(str(th)).darrays[0].data.astype(float)
+    cx = p.with_name(p.name.replace("_pial.surf.gii", "_cortex.shape.gii"))
+    if cx.is_file():
+        c = nib.load(str(cx)).darrays[0].data > 0.5
+        if c.shape == x.shape and c.any():
+            x = x[c]
+    return float(x.mean())
+
+
+def blanche_de(piale, pl):
+    """Surface blanche (sommets, faces) à côté d'une piale (même nom, `_white` au lieu de `_pial` : surfx pour l'atlas,
+    blanche simulée d'E144 pour la simulation), ou None."""
+    w = Path(piale).with_name(Path(piale).name.replace("_pial.surf.gii", "_white.surf.gii"))
+    return pl.lire_gii(w) if w != Path(piale) and w.is_file() else None
+
+
+def mesure_plissement(m, travail, passe=1):
+    """Mesures de plissement uniformes (tools/plissement.py, E143) des surfaces piales de l'atlas à chaque âge et, s'il y en
+    a une, de la simulation de la passe (sortie au temps normalisé le plus proche de chaque âge) : mesures/plissement.tsv,
+    une ligne par (âge, source atlas|simulation, variante = label du run). Les lignes de l'atlas déjà mesurées (même
+    fichier, même rééchantillonnage : remesh si le binaire gyroxide est là, sinon loop) sont reprises ; celles de la variante
+    courante remplacées."""
+    sys.path.insert(0, str(ROOT / "tools"))
+    import plissement as pl
+    d = dossier_jeu(m, travail)
+    out = d / "mesures" / "plissement.tsv"
+    anciennes = pl.lire(out)
+    exe, gx, jeu = pl.surfx_exe(), pl.gyroxide_exe(), m["jeu"]["nom"]
+    methode = "remesh" if gx else "loop"
+    lignes = []
+    for a in m["temps"]["ages"]:
+        p = piale_mesuree(m, travail, a)
+        fichier = str(p.relative_to(d)) if p.is_relative_to(d) else str(p)
+        deja = [r for r in anciennes if r["source"] == "atlas" and r["fichier"] == fichier
+                and r.get("reechantillonnage") == methode and "epaisseur_surfx_mm" in r]
+        if deja:
+            lignes.append(deja[0])
+        elif p.is_file():
+            v, f = pl.lire_gii(p)
+            lignes.append(pl.ligne(jeu, a, round(temps_normalise(m, a), 4), "atlas", "", fichier,
+                                   pl.mesures(v, f, blanche=blanche_de(p, pl), epaisseur=epaisseur_atlas(m, travail, a),
+                                              surfx=exe, remesh=gx)))
+    variante = ""
+    seq = run_dir(m, travail, passe) / "sequence.tsv" if m.get("simulation", {}).get("label") else None
+    if seq is not None and seq.is_file():
+        variante = label_passe(m, passe)
+        with open(seq) as fh:
+            sorties = [(float(r["time"]), r["file"]) for r in csv.DictReader(fh, delimiter="\t")]
+        for a in m["temps"]["ages"]:
+            t = temps_normalise(m, a)
+            ts, f_ = min(sorties, key=lambda x: abs(x[0] - t))
+            p = seq.parent / f_
+            if abs(ts - t) > 0.02 or not p.is_file():
+                continue
+            v, f = pl.lire_gii(p)
+            lignes.append(pl.ligne(jeu, a, round(t, 4), "simulation", variante, str(p.relative_to(d)),
+                                   pl.mesures(v, f, blanche=blanche_de(p, pl), surfx=exe, remesh=gx)))
+    gardees = [r for r in anciennes if r["source"] == "simulation" and r["variante"] != variante]
+    tout = pl.completer_a0([r for r in lignes if r["source"] == "atlas"]) + pl.completer_a0(gardees)
+    tout += pl.completer_a0([r for r in lignes if r["source"] == "simulation"])
+    pl.ecrire(out, tout)
+    print(f"measure : plissement, {len(tout)} lignes ({len(lignes)} de ce passage), {out}")
+    return 0
+
+
 def controle_surfaces(m, travail):
     """Mi-épaisseur surfx contre la surface de contrôle de l'atlas (`surfaces.controle`), par âge, recalage rigide par ICP
     (tools/surface_controle.py) : <travail>/<jeu>/controle.tsv."""
@@ -708,7 +843,7 @@ def controle_surfaces(m, travail):
     lignes, rc = ["age\tt\trms_mm\tmediane_mm\tp95_mm\trapport_aire\tsommets\tsommets_reference\tsymetrie"], 0
     for a in m["temps"]["ages"]:
         pre = anat / f"ses-{a}" / "anat" / f"sub-{sub}_ses-{a}_hemi-{cote}"
-        ref = source_locale(m, travail) / motif(surf["controle"], a, cote=cote)
+        ref = source_locale(m, travail) / motif(surf["controle"], a, cote=cote, **contexte(m, a))
         pial, white = Path(f"{pre}_pial.surf.gii"), Path(f"{pre}_white.surf.gii")
         if not ref.is_file():
             # copie sans source/ (calcul sur une autre machine, données rapatriées de Garage) : contrôle sauté
@@ -767,22 +902,79 @@ def valeur(metrics, chemin):
 
 
 def report(m, travail, envoi=False):
+    """rapport.tsv par âge (scorecards de mesures/), avec la colonne qc : pire verdict du bilan qualité à cet âge, ou des
+    contrôles globaux du jeu (maillage, calage, simulation) s'il est pire ; puis le résumé du bilan qualité, ECHEC listés."""
+    sys.path.insert(0, str(ROOT / "tools"))
+    import bench_qc
     d = dossier_jeu(m, travail)
+    qc_tsv = d / "qc" / "qc.tsv"
+    qcl = bench_qc.lire_tsv(qc_tsv) if qc_tsv.is_file() else []
+    pire = bench_qc.pire_par_age(qcl)
+
+    def verdict_age(age):
+        if not qcl:
+            return ""
+        v = [pire.get(str(age), "OK"), pire.get("", "OK")]
+        return max(v, key=bench_qc.RANG.get)
+
     cartes = sorted((d / "mesures").glob("*.json")) if (d / "mesures").is_dir() else []
-    lignes = ["jeu\tunite\tage\tt\tlabel\t" + "\t".join(".".join(c) for c in COLONNES)]
+    lignes = ["jeu\tunite\tage\tt\tlabel\t" + "\t".join(".".join(c) for c in COLONNES) + "\tqc"]
     for f in cartes:
         c = json.loads(f.read_text())
         age = c.get("week", c.get("age"))
         vals = ["" if (x := valeur(c["metrics"], col)) is None else f"{x:.6g}" for col in COLONNES]
         lignes.append(f"{m['jeu']['nom']}\t{m['temps']['unite']}\t{age}\t{temps_normalise(m, age):.4f}\t{c.get('label', '')}\t"
-                      + "\t".join(vals))
+                      + "\t".join(vals) + f"\t{verdict_age(age)}")
     (d / "rapport.tsv").write_text("\n".join(lignes) + "\n")
     print(f"report : {len(cartes)} lignes, {d / 'rapport.tsv'}")
+    rapport_plissement(m, d)
+    if qcl:
+        r = bench_qc.resume(qcl)
+        bench_qc.ecrire_resume(r, d / "qc" / "resume.tsv", m["jeu"]["nom"])
+        print(f"report : bilan qualité {bench_qc.texte_resume(r)} ("
+              + ", ".join(f"{e} {'ECHEC' if c['ECHEC'] else 'ALERTE' if c['ALERTE'] else 'OK' if c['OK'] else '-'}"
+                          for e, c in r.items()) + ")")
+        for ln in qcl:
+            if ln["verdict"] == "ECHEC":
+                print(f"report : ECHEC {ln['etape']} {ln['critere']} âge {ln['age'] or '-'} : {ln['valeur']} "
+                      f"(seuil {ln['seuil']}) {ln['source']}")
+    else:
+        print("report : pas de bilan qualité (étape qc)")
     if envoi:
         dest = f"garage:dev-oxide/bench/{m['jeu']['nom']}"
         subprocess.run(["rclone", "copy", str(d), dest, "--exclude", "source/**"], check=True)
         print(f"report : envoyé dans {dest}")
     return 0
+
+
+PLISSEMENT = ["aire_mm2", "rapport_aire_a0", "gi", "indice_av", "prof_p95_p5_mm", "part_aire_sillon", "bande_1_2",
+              "bande_2_4", "bande_4_8", "bande_8_16", "H_et", "K_et", "epaisseur_moy_mm"]
+
+
+def rapport_plissement(m, d):
+    """rapport_plissement.tsv : à chaque âge et pour chaque variante simulée, rapport simulation / atlas des mesures de
+    plissement uniformes (mesures/plissement.tsv) ; rien sans ce fichier."""
+    sys.path.insert(0, str(ROOT / "tools"))
+    import plissement as pl
+    lignes = pl.lire(d / "mesures" / "plissement.tsv")
+    if not lignes:
+        return
+    atlas = {r["age"]: r for r in lignes if r["source"] == "atlas"}
+    out = ["jeu\tage\tt\tvariante\t" + "\t".join(PLISSEMENT)]
+    for r in lignes:
+        a = atlas.get(r["age"])
+        if r["source"] != "simulation" or a is None:
+            continue
+        vals = []
+        for c in PLISSEMENT:
+            try:
+                vals.append(f"{float(r[c]) / float(a[c]):.4g}")
+            except (ValueError, ZeroDivisionError, TypeError):
+                vals.append("")
+        out.append(f"{m['jeu']['nom']}\t{r['age']}\t{r['t']}\t{r['variante']}\t" + "\t".join(vals))
+    (d / "rapport_plissement.tsv").write_text("\n".join(out) + "\n")
+    print(f"report : plissement, {len(atlas)} âges de l'atlas, {len(out) - 1} lignes simulation / atlas, "
+          f"{d / 'rapport_plissement.tsv'}")
 
 
 def main(argv=None):
@@ -811,10 +1003,13 @@ def main(argv=None):
     ap.add_argument("--mu", type=float, help="essai du rapport de raideur cortex / cœur (23 décembre) : [material] mu_gray "
                     "multiplié par ce facteur dans la loi courante ; fichiers <préfixe>-m<f>, run <label>m<f>")
     ap.add_argument("--temoin", action="store_true", help="affiche le témoin de calage (cale…ok) de chaque manifeste et s'arrête")
+    ap.add_argument("--sans-planche", action="store_true", help="qc : sans la planche visuelle (qc/planche.png)")
     ap.add_argument("--nom", action="store_true", help="affiche le nom du jeu de chaque manifeste et s'arrête")
     args = ap.parse_args(argv)
     try:
-        ms = [choisir_participant(lire(p), args.participant) for p in args.manifestes]
+        ms = [lire(p) for p in args.manifestes]
+        if not args.verifier:  # vérifier un manifeste ne lit pas ses données (participants d'un jeu à sujets)
+            ms = [choisir_participant(m, args.participant) for m in ms]
         for m in ms:
             if args.resolution is not None:
                 m["_resolution"] = args.resolution
@@ -876,7 +1071,18 @@ def main(argv=None):
             elif e == "measure":
                 rc |= measure(m, args.travail, args.passe)
             elif e == "caler":
-                caler(m, args.travail, args.passe)
+                try:
+                    caler(m, args.travail, args.passe)
+                except MesureIncomplete as exc:  # le bilan et le rapport de la passe sont écrits quand même
+                    print(f"caler : {exc} : loi inchangée, non calée", file=sys.stderr)
+                    rc |= 1
+            elif e == "qc":
+                sys.path.insert(0, str(ROOT / "tools"))
+                import bench_qc
+                try:
+                    bench_qc.qc(m, args.travail, planche_png=not args.sans_planche)
+                except Exception as exc:  # le bilan ne doit pas arrêter une chaîne de calage (tools/bench_calage.sh)
+                    print(f"qc : bilan interrompu ({type(exc).__name__}: {exc})")
             elif e == "report":
                 rc |= report(m, args.travail, args.envoi)
     return rc

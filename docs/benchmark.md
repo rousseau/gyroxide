@@ -10,7 +10,7 @@ Un **manifeste TOML par jeu** (`benchmarks/<jeu>.toml`) décrit tout ce qui chan
 `gyroxide bench <manifeste>` (script `tools/bench.py`), fait le reste, à l'identique pour tous :
 
 ```
-fetch -> bids -> surfaces -> mesh -> simulate -> measure -> report
+fetch -> bids -> surfaces -> mesh -> simulate -> measure -> qc -> report
 ```
 
 | étape | ce qu'elle fait | état (E130) |
@@ -22,7 +22,8 @@ fetch -> bids -> surfaces -> mesh -> simulate -> measure -> report
 | `mesh` | `gyroxide mesh` + `clean` à l'âge de départ (`maillage.depart`) | fait (E131) |
 | `simulate` | commande `bin/lance` de la simulation (jamais exécutée par le benchmark) | commande affichée |
 | `measure` | scorecard de `gyroxide eval` par âge ; ligne de référence ; comparaison à une référence ; `cible = "atlas_dhcp"` : surfaces du jeu contre l'atlas dHCP de la même semaine (grandeurs intrinsèques) | fait (dHCP, CRL) |
-| `report` | `rapport.tsv` par jeu et âge ; `--envoi` : copie sur `garage:dev-oxide/bench/<jeu>/` | fait |
+| `qc` | bilan qualité : `qc/qc.tsv` (un verdict OK, ALERTE ou ECHEC par contrôle), `qc/resume.tsv`, `qc/planche.png` | fait (E142) |
+| `report` | `rapport.tsv` par jeu et âge (colonne `qc`), résumé du bilan qualité ; `--envoi` : copie sur `garage:dev-oxide/bench/<jeu>/` | fait |
 
 `surfaces` et `mesh` s'exécutent depuis E131 (surfx : `$SURFX`, PATH ou le clone de la suite ; gyroxide : `$GYROXIDE` ou
 `target/release`). `simulate` ne fait qu'afficher sa commande. Une simulation est
@@ -226,10 +227,11 @@ celui de Tallinen.
 
 - `--etapes caler --passe n` : à chaque nœud k (un âge), 1 + a_k ← (1 + a_k) · sqrt(A_atlas / A_sim), A_sim mesurée à la passe n
   (`simulation_p<n>.tsv`) ; la loi de la passe est gardée (`simulation_p<n>.toml`) ; sous 5 % d'écart d'aire à chaque âge, la loi
-  n'est plus changée et `cale.ok` est écrit.
+  n'est plus changée et `cale.ok` est écrit. Il faut une mesure à chaque âge du jeu (à partir du maillage de départ) : s'il en
+  manque une, la loi reste inchangée, `cale.ok` est retiré et l'étape échoue.
 - `--etapes executer --passe n` : la simulation de la passe ici même (run `<label>` à la passe 1, `<label>p<n>` ensuite).
 - `tools/bench_calage.sh <manifeste> [N]` enchaîne les passes (simulation, mesure, calage, envoi sur Garage) jusqu'au calage ou à
-  N passes ; une passe déjà faite n'est pas refaite (la passe 1 du CRL, du macaque et du furet est celle du 15 décembre).
+  N passes, et ne rend 0 que si la loi est calée (6 après N passes sans atteindre 5 %) ; une passe déjà faite n'est pas refaite (la passe 1 du CRL, du macaque et du furet est celle du 15 décembre).
 - L'indice de gyrification reste dans `simulation_p<n>.tsv` pour voir l'effet du calage sur le plissement.
 
 ## Babofet (E134, 16 décembre 2026)
@@ -276,10 +278,196 @@ Meilleure épaisseur : ×1 pour le macaque ONPRC et Babofet (ils suivent déjà 
 ×1,5 pour le furet ; pour le CRL, entre ×1 et ×1,5 (×1,25 à essayer). Une couche plus épaisse augmente aussi l'aire finale :
 l'épaisseur retenue doit être recalée (`tools/bench_calage.sh <manifeste> 3 h<f>`, calage de la loi de la variante).
 
+## Bilan qualité (E142)
+
+`gyroxide bench <manifeste> --etapes qc` (`tools/bench_qc.py`) relit les sorties déjà écrites du jeu, sans rien recalculer de
+long, et écrit `<travail>/<jeu>/qc/qc.tsv`, une ligne par contrôle :
+
+| colonne | contenu |
+|---|---|
+| `jeu`, `age` | âge vide : contrôle global au jeu (maillage de départ, calage, simulation) |
+| `etape` | `segmentation`, `surfaces`, `maillage`, `calage`, `simulation` |
+| `critere` | nom du contrôle ; entre crochets, la variante, la résolution ou le run concernés (`ecart_aire[r02]`, `etat[completp2]`) |
+| `valeur`, `seuil` | la grandeur lue et ce qui est attendu |
+| `verdict` | `OK`, `ALERTE` (à regarder) ou `ECHEC` (sortie invalide) |
+| `source` | fichier lu, relatif au dossier du jeu (ou chemin absolu d'un journal de calcul) |
+
+Contrôles et seuils :
+
+| étape | contrôle | ALERTE | ECHEC |
+|---|---|---|---|
+| segmentation | labels BOUNTI-19 attendus d'après la table `[labels]` du manifeste, présents à chaque âge | label absent ou inattendu | cortex ou substance blanche absents |
+| | volume de chaque label (mL) ; volume cortex + substance blanche | baisse de plus de 1 % d'un âge au suivant | |
+| | contrôle de segmentation de surfx (`segmentation.suspect` du rapport ; valeur : part du contact cortex / fond) | suspect | |
+| surfaces | surfoxide-check (rapport de surfx) sur la piale et la blanche : fermée, 2-variété, une composante, genre 0, sans auto-intersection | face dégénérée | l'un des autres |
+| | paire (check_pair) : blanche dans la piale, sans intersection, distance minimale ≥ épaisseur minimale de surfx | distance minimale | blanche hors de la piale, intersection |
+| | distance moyenne à la segmentation (`desc-surfqc.tsv`) ; écart médian à la surface livrée (`controle.tsv`) | au-delà d'un voxel | |
+| | surfaces fournies (dHCP) : topologie recomptée (auto-intersections non vérifiées : ALERTE) | | |
+| maillage | `<maillage>_qualite.json` du maillage de départ (et de chaque `res-<e>`), écrit par `--etapes mesh` ou à défaut par le QC (`tools/mesh_quality.py --json`) : tétraèdres retournés, volume minimal | | retourné, volume ≤ 0 |
+| | part des dièdres < 5° et < 10°, rayon circonscrit / arête la plus courte (99e centile), tétraèdres plats (hauteur < 5 % de la plus longue arête), tétraèdres dans l'épaisseur du cortex (épaisseur moyenne de surfx / arête équivalente, médiane) | > 1 %, > 5 %, > 2, > 0,1 %, < 2 | |
+| calage | par loi (`simulation`, `simulation-<variante>`) : écart d'aire atlas / simulation à chaque âge, dernière passe ; `cale.ok` ; nombre de passes | écart ≥ 5 % ; pas de `cale.ok` | écart ≥ 20 % après au moins 2 passes |
+| simulation | par run `run-<simulation.label>*` : `status.json` « done », valeurs NaN ou infinies dans `sequence.tsv`, temps final, dernière sortie présente | en cours ; t final < 0,999 ; diagnostics non journalisés | autre état ; NaN ; sortie absente |
+| | éléments retournés et énergies à la dernière ligne du tableau de `gyroxide run` (`run.log` du run, sinon `journaux/run-<label>.log`, écrit désormais par `--etapes executer`, sinon le journal du calcul de `bin/lance`, `$OXIDE_CALCULS`, défaut `~/calculs`) | | éléments retournés > 0 |
+
+`qc/resume.tsv` compte les verdicts par étape ; `qc/planche.png` montre, par âge, une coupe coronale et axiale de la
+segmentation et la piale vue de côté (couleur : profondeur sulcale de surfx), titre coloré par le pire verdict de l'âge
+(`--sans-planche` pour s'en passer). `report` ajoute à `rapport.tsv` la colonne `qc` (pire verdict de l'âge, ou des contrôles
+globaux s'ils sont pires), imprime le résumé et chaque ECHEC. `tools/bench_calage.sh` enchaîne `measure,caler,qc,report` à
+chaque passe ; une erreur du bilan n'arrête pas la chaîne. Résumé d'un qc.tsv existant : `python3 tools/bench_qc.py <qc.tsv>`.
+
+Essai en lecture (21 décembre 2026, PGX, copies dans /tmp des sorties de `~/scratch/oxide-bench-jeux`) :
+
+| jeu | contrôles | OK | ALERTE | ECHEC | ce que montrent les ECHEC et ALERTE |
+|---|---|---|---|---|---|
+| macaque ONPRC | 352 | 334 | 16 | 2 | éléments retournés en fin de run : 122 (`completr02tr`, arêtes de 0,2 mm), 4 (`completr03`) ; calage non atteint pour r025 et r03 (une passe) ; tétraèdres plats (res-0.2), 2,0 tétraèdres dans l'épaisseur (res-0.45) ; diagnostics du run `complet` du 15 décembre non retrouvés |
+| CRL | 889 | 875 | 1 | 13 | segmentation, surfaces, maillage et calage OK ; 20 à 145 éléments retournés à t ≈ 1 dans tous les runs dont le journal est retrouvé (dont 145 pour `completh175a10r035p2`, la loi calée à 0,35 mm) |
+
+## Mesures de plissement uniformes (E143)
+
+Une seule fonction de mesure (`tools/plissement.py`, `mesures`) pour les surfaces piales de l'atlas et pour les surfaces
+simulées, sans correspondance de sommets : l'étape `measure` écrit `mesures/plissement.tsv`, une ligne par (jeu, âge, t,
+source `atlas` | `simulation`, variante = label du run) ; les lignes de l'atlas déjà mesurées sont reprises, celles de la
+variante courante remplacées. `report` en tire `rapport_plissement.tsv` (simulation / atlas à chaque âge). `tools/fold_metrics.py`
+(runs de l'atlas dHCP à correspondance de sommets : placement des plis, épaisseur sommet à sommet) reste tel quel ; le
+benchmark n'utilise que `plissement.py`.
+
+**Rééchantillonnage commun.** Arête cible c = 0,02 · V^(1/3) (V : volume enfermé par la surface), la même règle des deux côtés :
+remaillage isotrope de surfoxide (`gyroxide remesh`, qui appelle `surfoxide-remesh::remesh` : coupure, fusion, bascule,
+relaxation tangentielle, projection sur la surface d'origine ; surfoxide épinglé sur main à 171722e, correctif de sa boucle sans fin,
+rousseau/surfoxide#13). L'arête médiane finale est voisine de c (colonne `arete_mediane_mm`), que la surface fournie soit plus
+fine ou plus grossière ; colonne `reechantillonnage` = `remesh`. Sans binaire gyroxide compilé, repli sur la subdivision de
+Loop (`loop` : affine seulement, par pas de 2, et K dépend alors de la densité d'entrée).
+
+La cible doit rester au-dessus de l'arête des surfaces comparées (colonne `arete_entree_mm`) : plus fine, le remaillage
+reproduit les facettes de l'entrée (projection sur une surface linéaire par morceaux) et l'écart-type de K en redépend. D'où
+0,02 plutôt que 0,01 : les piales de l'atlas ont des arêtes de 0,59 mm, et c vaut 0,56 mm à SG 21 (CRL), 1,04 mm à SG 37.
+Contrôle sur CRL SG 21, piale de l'atlas (0,59 mm) contre piale à 0,35 mm (0,41 mm), presque identiques :
+
+| rééchantillonnage | écart-type de K (atlas / 0,35 mm, mm⁻²) | écart-type de H (mm⁻¹) |
+|---|---|---|
+| Loop, c = 0,01 · V^(1/3) (E143 initial) | 1,46 / 2,55 (+75 %) | 0,65 / 0,90 |
+| remesh, c = 0,29 mm (0,01 · V^(1/3)) | 1,58 / 1,94 (+23 %) | 0,83 / 0,88 |
+| remesh, c = 0,58 mm (0,02 · V^(1/3)) | 0,60 / 0,62 (+3 %) | 0,53 / 0,55 |
+
+| colonne | mesure |
+|---|---|
+| `aire_mm2`, `volume_mm3`, `gi`, `indice_av` | aire, volume enfermé, GI = aire / aire de l'enveloppe convexe, A / V^(2/3) : sur la surface d'origine (exacts ; le rééchantillonnage lisse à l'échelle de l'arête) |
+| `rapport_aire_a0` | A / A du premier âge de la même source et variante |
+| `prof_p95_p5_mm`, `part_aire_sillon` | profondeur DPF* de `surfx depth` (même algorithme pour l'atlas et la simulation), en mm : −DPF* · L, L = V_enveloppe^(1/3), positive dans les sillons ; p95 − p5 ; part de l'aire en sillon (profondeur > 0). Vides sans surfx |
+| `bande_1_2` … `bande_8_16` | puissance de la courbure moyenne par bandes de 1–2, 2–4, 4–8, 8–16 mm (filtre de chaleur, `fold_standard.py`) |
+| `arete_entree_mm`, `arete_cible_mm`, `arete_mediane_mm`, `reechantillonnage`, `sommets` | arête médiane de la surface fournie, cible c, arête médiane et nombre de sommets après rééchantillonnage, méthode (`remesh` ou `loop`) |
+| `H_*`, `K_*` | courbures moyenne (laplacien cotangent, > 0 sur les crêtes) et gaussienne (défaut angulaire), à la façon de Toro : moyenne, écart-type, 5e, 50e, 95e centiles pondérés par l'aire (mm⁻¹, mm⁻²) |
+| `epaisseur_moy_mm`, `epaisseur_surfx_mm` | épaisseur corticale, la même mesure pour l'atlas et la simulation (E144, ci-dessous) ; pour l'atlas, en plus, l'épaisseur de surfx par correspondance blanche → piale (masque du cortex) |
+
+Tests (`tools/tests/test_plissement.py`) : sphère (GI = 1, A / V^(2/3) = (36π)^(1/3), H = 1/R, K = 1/R², bandes nulles),
+changement d'échelle, ellipsoïde (Gauss-Bonnet : ∫K dA = 4π), sphère plissée (GI, écart-type de H, selles K < 0, bandes),
+subdivision de Loop (Euler), remaillage (arête voisine de la cible, Euler ; sphère plissée donnée à 0,4 et 0,2 mm : écarts-types
+de H et de K à 10 % près, contre un facteur 2 avec Loop ; sauté sans binaire gyroxide), tableau et rapport sur un petit jeu.
+Coût : quelques secondes par surface (remaillage 1 à 10 s, filtre de chaleur sur 20 000 à 50 000 sommets).
+
+Essai en lecture sur une copie d'ONPRC (run `complet`, première passe, loi non calée : l'aire finale n'est que la moitié de
+celle de l'atlas), rapports simulation / atlas (remaillage, c = 0,02 · V^(1/3)) :
+
+| JG | 85 | 97 | 110 | 122 | 135 | 147 | 155 |
+|---|---|---|---|---|---|---|---|
+| aire | 1 | 0,77 | 0,66 | 0,60 | 0,56 | 0,52 | 0,51 |
+| GI | 1 | 0,97 | 0,95 | 0,88 | 0,85 | 0,82 | 0,85 |
+| A / V^(2/3) | 1 | 0,97 | 0,96 | 0,94 | 0,94 | 0,92 | 0,96 |
+| profondeur p95 − p5 (DPF*) | 1 | 0,83 | 0,79 | 0,79 | 0,76 | 0,79 | 0,79 |
+| bande 1–2 mm | 0,93 | 0,99 | 1,47 | 1,82 | 2,07 | 2,29 | 2,70 |
+| bande 8–16 mm | 1,07 | 0,74 | 0,42 | 0,81 | 0,45 | 0,26 | 0,27 |
+| écart-type de H | 0,99 | 1,11 | 1,28 | 1,30 | 1,33 | 1,25 | 1,36 |
+| écart-type de K | 0,95 | 1,15 | 1,60 | 1,52 | 1,59 | 1,45 | 1,57 |
+
+Le cerveau simulé est trop petit et trop peu plissé aux grandes échelles, mais trop riche en plis fins (bande 1–2 mm jusqu'à
+2,7 fois celle de l'atlas, courbures plus dispersées) : ce que l'aire et le GI seuls ne montrent pas. À JG 85, simulation et
+atlas sont la même surface (état initial) : l'écart à 1 (5 à 7 % sur K et les bandes extrêmes) est le bruit du remaillage, qui
+dépend de l'ordre des sommets ; il borne la précision des rapports de H, K et des bandes.
+
+CRL, loi calée (`completh175a10r035p2` : H ×1,75 → 1,0, arêtes de 0,35 mm, passe 2), cinq âges, simulation / atlas :
+
+| SG | 21 | 25 | 29 | 33 | 37 |
+|---|---|---|---|---|---|
+| aire | 1,03 | 1,02 | 1,01 | 1,02 | 1,03 |
+| GI | 1,02 | 1,11 | 1,15 | 1,13 | 1,12 |
+| A / V^(2/3) | 1,02 | 1,16 | 1,29 | 1,42 | 1,47 |
+| profondeur p95 − p5 (DPF*) | 1,02 | 1,24 | 1,09 | 1,06 | 0,95 |
+| part de l'aire en sillon | 1,01 | 1,06 | 1,21 | 1,24 | 1,20 |
+| bande 1–2 mm | 1,07 | 1,85 | 2,03 | 1,63 | 1,33 |
+| bande 4–8 mm | 1,02 | 1,29 | 1,46 | 1,25 | 0,98 |
+| écart-type de H | 1,05 | 1,27 | 1,38 | 1,25 | 1,09 |
+| écart-type de K | 1,02 | 1,48 | 1,72 | 1,40 | 1,16 |
+
+L'aire est calée (à 3 % près), mais le volume enfermé de la simulation croît moins que celui de l'atlas (A / V^(2/3) 1,47 à
+SG 37) : les plis sont plus nombreux, plus serrés (bande 1–2 mm, écart-type de K jusqu'à 1,7 à SG 29) et pas plus profonds.
+Avec la subdivision de Loop (premier état d'E143), l'écart-type de K valait 1,75 à SG 21 puis tombait à 0,27 à SG 37 : un
+artefact de densité (152 000 contre 291 000 sommets à SG 21, 609 000 contre 291 000 ensuite), que le remaillage supprime
+(1,02 à SG 21, où les deux surfaces sont presque identiques). Les surfaces simulées s'étirent avec la croissance : à SG 37
+leur arête (1,08 mm) dépasse un peu la cible (1,04 mm).
+
+## Surface blanche simulée et épaisseur (E144)
+
+`gyroxide run` écrit, à côté de chaque piale simulée, la surface blanche simulée :
+`…_desc-sim_step-<pas>_white.surf.gii` dans un run BIDS, `white_<pas>.surf.gii` et `white_final.surf.gii` sinon ; mêmes
+conventions que la piale (RAS mm, faces vers l'extérieur, `GrayWhite`). Le modèle n'a pas de blanche à lui : sa couche
+corticale est l'ensemble des points dont la distance d à la surface initiale (configuration de référence) est sous
+l'épaisseur H, l'indicateur g_m = gr / (1 + exp(10 (d/H − 1))) basculant en d = H. La blanche est la ligne de niveau
+d/H − 1 = 0 du champ linéaire par tétraèdre (marching tetrahedra), avec H par nœud (H(t) de la loi, ou les valeurs par nœud
+d'une loi nodale, au premier nœud avec épaississement) ; ses sommets sont sur des arêtes du maillage, à poids fixe, et suivent
+la déformation. Seule la plus grande composante connexe est gardée (poches de noyau dans les parties minces). Contrat dans
+`guioxide/docs/donnees.md`, sortie `white_surfaces` (facultative) de `gyroxide run --describe`.
+
+**Épaisseur, même mesure des deux côtés** (`tools/plissement.py`, colonne `epaisseur_moy_mm`) : blanche remaillée à la cible
+c (E143), puis `surfx check <blanche> --outer <piale>` : distance moyenne des sommets de la blanche à la piale
+(`pair.mean_distance`). Pour l'atlas, la blanche est celle de surfx ; l'épaisseur de surfx par correspondance (masque du
+cortex) reste dans `epaisseur_surfx_mm`, et vaut environ 1,2 fois la première (CRL SG 21 : 1,62 contre 1,32 mm).
+
+**Bilan qualité** (`bench_qc.py`, étape simulation) : sur la dernière sortie de chaque run, `surfx check --outer` (check_pair
+de surfoxide) : `blanche_dans_piale` et `paire_intersections` (ECHEC), `epaisseur_min_mm` (ALERTE sous 0,02 mm),
+`epaisseur_moyenne_mm` ; contrat de la blanche (fermée, 2-variété, une composante, genre 0, auto-intersections) en ALERTE
+seulement, la blanche simulée étant une ligne de niveau du modèle et non une surface reconstruite ; `blanche_finale` en
+ALERTE pour les runs antérieurs à E144.
+
+Essai (21 décembre 2026, PGX, CPU, dans /tmp) : maillage CRL SG 21 à 0,35 mm (62 797 nœuds, 270 149 tétraèdres), loi calée
+`completh175a10r035p2`, 10 pas (9 s) :
+
+| | simulation, pas 10 | atlas SG 21 |
+|---|---|---|
+| sommets de la blanche | 2 171 | 18 192 (surfx) |
+| épaisseur moyenne (`epaisseur_moy_mm`) | 4,51 mm | 1,32 mm |
+| distance minimale blanche → piale | 4,08 mm | 0,10 mm |
+| genre de la blanche | 2 (ALERTE) | 0 |
+| blanche dans la piale, intersections | oui, 0 | oui, 0 |
+
+La couche corticale du modèle est 3,4 fois plus épaisse que le cortex de l'atlas : H = 0,147 en unités normalisées
+(tallinen2016 × 1,75) vaut 4,4 mm sur ce cerveau, contre 1,3 à 1,6 mm mesurés. À cette profondeur la ligne de niveau traverse
+la partie grossière du maillage (peu de sommets) et les régions minces (deux anses). Sur une boule (`--ball 24`), la blanche
+est une sphère de genre 0 et l'épaisseur mesurée vaut H (0,0837 pour H = 0,084).
+
+## Cohorte longitudinale E140 (E146)
+
+`benchmarks/cohorte-e140.toml` : jeu à sujets humains (CRL2025 en fœtal ; dHCP du fœtal au néonatal), un sujet par passage
+(`--participant`), comme Babofet. Aucune donnée ni aucun identifiant dans ce dépôt : la source est une copie locale préparée
+sur la machine (`donnees.local = "$COHORTE_E140"` : participants.tsv, sub-<id>_sessions.tsv, liens vers les segmentations),
+écrite par un script privé ; les données sous accord dHCP ne passent jamais par Garage, seulement les tableaux de mesures et
+de bilan qualité (`garage:bench-gyroxide/cohorte-e140/`). Ce qu'il a fallu ajouter à `bench.py` :
+
+- source locale pour les participants et les séances (`choisir_participant` lit la copie locale si elle existe ; sans elle,
+  Garage comme avant) ; `--verifier` ne lit plus les participants ;
+- colonne d'âge au choix (`donnees.age_colonne`, défaut `gestational_age`) et refus de deux séances au même âge entier :
+  la cohorte compte en jours (SG ou PMA × 7), deux séances néonatales pouvant tomber la même semaine ; t va de la première
+  à la dernière séance du sujet ;
+- T2w facultatif (`[donnees.volumes] t2w`) : `surfx run` ne lit que la segmentation ;
+- surface de contrôle propre à la séance (`surfaces.controle` reçoit `{participant}` et `{session}`) : mi-épaisseur livrée
+  par le pipeline dHCP, contrôle seulement (controle.tsv et `ecart_surface_livree_*` du bilan qualité).
+
+Segmentations BOUNTI-19 de medoxide (`medx bounti`, jamais DrawEM), table [labels] identité. Pas de simulation dans le
+manifeste : elle attend la décision sur l'épaisseur H (E144 : couche du modèle 3,4 fois trop épaisse) et sur les éléments
+retournés. Essai en lecture (21 décembre, /tmp, un sujet dHCP à trois séances, surfaces déjà calculées) : measure, qc et
+report en 4 min 20 (contrôle : écart médian 0,35 à 0,53 mm à la mi-épaisseur livrée, rapport d'aire 0,92 à 1,08).
+
 ## Reste à faire
 
-- Mesures Toro (courbure moyenne H, gaussienne K, seconde direction principale ; E126/E127, autre fil) : à brancher dans
-  `measure` quand elles seront dans `gyroxide eval`.
-- Mesure d'une simulation (et non plus de la seule ligne de référence) à chaque âge du jeu : la scorecard sait déjà évaluer un run
-  contre l'atlas dHCP ; à généraliser à une cible quelconque (surfaces du jeu, en mm, avec ou sans correspondance de sommets).
+- Mesures Toro : H et K sont dans `plissement.tsv` (E143) ; la seconde direction principale et les mesures multi-échelles
+  d'E126/E127 (autre fil) restent à brancher.
 - Triangulation commune entre âges pour les jeux sans correspondance (macaque : sphères ico5/ico6 et aMSM d'ONPRC).

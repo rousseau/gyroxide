@@ -2,6 +2,7 @@
 
 mod describe;
 mod surface;
+mod white;
 
 use anyhow::{bail, Context, Result};
 use burn::tensor::{Device, DeviceKind, FloatDType};
@@ -15,6 +16,7 @@ use gyroxide_validate::{compare_dirs, list_steps, NpyTraceWriter, TraceLayout, T
 use std::path::PathBuf;
 use std::time::Instant;
 use surface::SurfaceOut;
+use white::WhiteOut;
 
 #[derive(Parser)]
 #[command(
@@ -99,6 +101,20 @@ enum Cmd {
         /// Height threshold, as a fraction of the median surface edge.
         #[arg(long, default_value_t = gyroxide_mesh::clean::DEFAULT_SLIVER_HEIGHT)]
         sliver_height: f64,
+    },
+    /// Isotropic remeshing of a closed surface (GIfTI), for the folding measures (tools/plissement.py): the mean
+    /// and Gaussian curvatures are then measured at the same edge length whatever the density of the input
+    /// surface. Botsch-Kobbelt remesher of surfoxide (split, collapse, flip, tangential relaxation, projection
+    /// on the input). Coordinates and GIfTI metadata are kept.
+    Remesh {
+        input: PathBuf,
+        output: PathBuf,
+        /// Target edge length, in the units of the surface (mm).
+        #[arg(long)]
+        target: f64,
+        /// Remeshing iterations.
+        #[arg(long, default_value_t = 5)]
+        iterations: usize,
     },
     /// Writes a voxel-ball test mesh in Netgen .mesh format.
     Ball {
@@ -315,6 +331,33 @@ fn main() -> Result<()> {
                 r.kept,
                 m.n_nodes(),
                 m.n_tets()
+            );
+            Ok(())
+        }
+        Cmd::Remesh {
+            input,
+            output,
+            target,
+            iterations,
+        } => {
+            if target.is_nan() || target <= 0.0 {
+                bail!("--target must be positive ({target})");
+            }
+            let (mesh, meta) =
+                surfoxide_io::gifti::read_surface(&input).with_context(|| format!("reading {}", input.display()))?;
+            let params = surfoxide_remesh::RemeshParams {
+                iterations,
+                ..surfoxide_remesh::RemeshParams::new(target)
+            };
+            let out = surfoxide_remesh::remesh(&mesh, &params)
+                .map_err(|e| anyhow::anyhow!("{}: not a closed manifold surface ({e:?})", input.display()))?;
+            surfoxide_io::gifti::write_surface(&output, &out, &meta)
+                .with_context(|| format!("writing {}", output.display()))?;
+            println!(
+                "{}: {} -> {} vertices, target edge {target}",
+                output.display(),
+                mesh.vertices().len(),
+                out.vertices().len()
             );
             Ok(())
         }
@@ -779,12 +822,14 @@ impl BidsRun {
         Ok(gyroxide_io::ecrire_status(&self.status_path, &self.status)?)
     }
 
-    /// Writes the surface of a snapshot and its line of sequence.tsv.
-    fn write_surface(&mut self, surface: &SurfaceOut, params: &Params, s: &Snapshot) -> Result<()> {
+    /// Writes the pial and white surfaces of a snapshot and its line of sequence.tsv.
+    fn write_surface(&mut self, surface: &SurfaceOut, white: &WhiteOut, params: &Params, s: &Snapshot) -> Result<()> {
         let g = &s.diagnostics;
         let (step, t) = (g.step, g.t);
         let file = gyroxide_io::surface_name(&self.prefix, self.hemi, step as u64);
         let v = surface.write_gifti(&self.dir.join(&file), &s.x)?;
+        let wfile = gyroxide_io::white_surface_name(&self.prefix, self.hemi, step as u64);
+        white.write(params, t, &s.x, &self.dir.join(wfile))?;
         self.sequence.append(&SequenceRow {
             step: step as u64,
             time: Some(t),
@@ -826,6 +871,7 @@ struct Outputs<'a> {
     params: &'a Params,
     mesh: &'a TetMesh,
     surface: &'a SurfaceOut,
+    white: &'a WhiteOut<'a>,
     bids: Option<BidsRun>,
     npy: Option<NpyTraceWriter>,
     start: Instant,
@@ -867,11 +913,19 @@ impl TraceSink for Outputs<'_> {
         if every(self.args.surface_every) {
             match &mut self.bids {
                 Some(b) => b
-                    .write_surface(self.surface, self.params, s)
+                    .write_surface(self.surface, self.white, self.params, s)
                     .map_err(std::io::Error::other)?,
                 None => {
                     self.surface
                         .write_gifti(&self.args.out.join(format!("surface_{:07}.surf.gii", g.step)), &s.x)
+                        .map_err(std::io::Error::other)?;
+                    self.white
+                        .write(
+                            self.params,
+                            g.t,
+                            &s.x,
+                            &self.args.out.join(format!("white_{:07}.surf.gii", g.step)),
+                        )
                         .map_err(std::io::Error::other)?;
                 }
             }
@@ -993,6 +1047,7 @@ fn run_on(
 
     let t0 = Instant::now();
     let mut sim = Simulation::new(mesh.clone(), params.clone(), device)?;
+    let mut nodal = None;
     if let gyroxide_model::Schedule::Nodal { a, h, tensor, core, .. } = &sim.params.schedule {
         let read = |path: &str| -> Result<Vec<f64>> {
             let arr = gyroxide_validate::npy::read(path).with_context(|| format!("reading {path}"))?;
@@ -1022,6 +1077,7 @@ fn run_on(
             table.t.len(),
             mesh.n_nodes()
         );
+        nodal = Some(table.clone());
         sim.set_nodal_table(table);
     }
     println!("  setup {:.2}s", t0.elapsed().as_secs_f64());
@@ -1036,6 +1092,12 @@ fn run_on(
     }
 
     let surface = SurfaceOut::new(&mesh, transform, args.hemi == Hemi::L);
+    let white = WhiteOut {
+        interface: white::Interface::new(sim.host.d2s.clone(), nodal.as_ref()),
+        mesh: &mesh,
+        transform,
+        left: args.hemi == Hemi::L,
+    };
     let start = Instant::now();
     let step0 = sim.step; // > 0 after --resume
     let stop = args.steps.map(|n| sim.step + n);
@@ -1049,6 +1111,7 @@ fn run_on(
         params: &params,
         mesh: &mesh,
         surface: &surface,
+        white: &white,
         bids,
         npy,
         start,
@@ -1076,12 +1139,13 @@ fn run_on(
         Some(b) => {
             if b.last_written != Some(sim.step) {
                 // Final state, after the last update: diagnosed without advancing.
-                b.write_surface(&surface, &params, &sim.snapshot_now())?;
+                b.write_surface(&surface, &white, &params, &sim.snapshot_now())?;
             }
             b.update_status(State::Done, sim.step)?;
         }
         None => {
             surface.write_gifti(&args.out.join("surface_final.surf.gii"), &x)?;
+            white.write(&params, sim.t, &x, &args.out.join("white_final.surf.gii"))?;
         }
     }
     if args.vtk_every > 0 {

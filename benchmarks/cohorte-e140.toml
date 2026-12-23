@@ -1,0 +1,60 @@
+# Cohorte longitudinale E140 (sujets humains suivis à au moins 3 temps : CRL2025 en fœtal, dHCP du fœtal au néonatal) : E146.
+# Jeu à sujets, comme babofet : participants et séances lus dans la source locale préparée sur la machine (`donnees.local`,
+# jamais dans ce dépôt public ni sur Garage pour les données sous accord dHCP) ; `--participant <id>`.
+# Segmentations BOUNTI-19 de medoxide (`medx bounti`, jamais DrawEM), déjà au codage surfoxide : table [labels] identité.
+# Pas de T2w : `surfx run` ne lit que la segmentation. Âges en jours (colonne age_jours de sub-<id>_sessions.tsv : SG ou PMA
+# x 7, deux séances néonatales pouvant tomber la même semaine) ; t va de la première à la dernière séance du sujet.
+# Surfaces dHCP livrées (mi-épaisseur) : contrôle seulement (controle.tsv), là où elles existent.
+[jeu]
+nom = "cohorte-e140"
+espece = "humain"
+description = "Cohorte longitudinale E140 : un sujet, segmentation BOUNTI-19 de medoxide et surfaces surfx à chaque séance"
+statut = "valide"
+licence = "CRL2025 : données de laboratoire ; dHCP : accord d'utilisation (NDA), mesures seulement hors de la machine"
+
+[temps]
+unite = "JG"
+ages = [150, 300]  # remplacés par les séances du participant choisi (jours)
+
+[donnees]
+source = "garage:dev-oxide/cohorte-e140"  # nominal : la source est la copie locale préparée (claude/cohortes, privé)
+local = "$COHORTE_E140"
+participants = "participants.tsv"
+seances = "sub-{participant}/sub-{participant}_sessions.tsv"
+age_colonne = "age_jours"
+
+[donnees.volumes]
+labels = "derivatives/medx-bounti/sub-{participant}/ses-{session}/anat/sub-{participant}_ses-{session}_desc-bounti_dseg.nii.gz"
+
+[surfaces]
+fournies = false
+cote = "L"
+controle = "controle/sub-{participant}/ses-{session}/anat/sub-{participant}_ses-{session}_hemi-{cote}_midthickness.surf.gii"
+
+[labels]
+# BOUNTI-19 -> BOUNTI-19
+1 = 1
+2 = 2
+3 = 3
+4 = 4
+5 = 5
+6 = 6
+7 = 7
+8 = 8
+9 = 9
+10 = 10
+11 = 11
+12 = 12
+13 = 13
+14 = 14
+15 = 15
+16 = 16
+17 = 17
+18 = 18
+19 = 19
+
+[maillage]
+# départ : la première séance du sujet (défaut)
+
+[mesure]
+# mesures/plissement.tsv (E143, épaisseur E144) et controle.tsv ; pas de simulation dans ce lot (E146)

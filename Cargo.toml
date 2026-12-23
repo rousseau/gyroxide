@@ -20,10 +20,12 @@ gyroxide-model = { path = "crates/gyroxide-model" }
 gyroxide-sim = { path = "crates/gyroxide-sim" }
 gyroxide-validate = { path = "crates/gyroxide-validate" }
 gyroxide-io = { path = "crates/gyroxide-io" }
-# surfoxide : GIfTI, chemins BIDS et enveloppe convexe (sans Burn), épinglés par révision.
-surfoxide-core = { git = "https://github.com/rousseau/surfoxide", rev = "dc02bf7a24ae8e2dd0aec24ae5b16001c6392fb3" }
-surfoxide-io = { git = "https://github.com/rousseau/surfoxide", rev = "dc02bf7a24ae8e2dd0aec24ae5b16001c6392fb3" }
-surfoxide-metrics = { git = "https://github.com/rousseau/surfoxide", rev = "dc02bf7a24ae8e2dd0aec24ae5b16001c6392fb3" }
+# surfoxide : GIfTI, chemins BIDS, enveloppe convexe et remaillage isotrope (sans Burn), épinglés par révision
+# (171722e : fusion de rousseau/surfoxide#13 dans main, correctif de la boucle sans fin de surfoxide-remesh).
+surfoxide-core = { git = "https://github.com/rousseau/surfoxide", rev = "171722ef20837c940d7edc86a9af1b87863f4902" }
+surfoxide-io = { git = "https://github.com/rousseau/surfoxide", rev = "171722ef20837c940d7edc86a9af1b87863f4902" }
+surfoxide-remesh = { git = "https://github.com/rousseau/surfoxide", rev = "171722ef20837c940d7edc86a9af1b87863f4902" }
+surfoxide-metrics = { git = "https://github.com/rousseau/surfoxide", rev = "171722ef20837c940d7edc86a9af1b87863f4902" }
 burn = { version = "0.22.1", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

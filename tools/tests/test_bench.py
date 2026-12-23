@@ -1,10 +1,13 @@
 """Tests de tools/bench.py (benchmark de gyroxide, E130) : manifestes du dépôt valides, refus des manifestes incohérents,
 temps normalisé (dHCP : t = (SG - 21) / 15 de la chaîne), table de labels vers BOUNTI-19 avec partage par le plan médian,
-provenance (SHA-256), rapport TSV, commandes (la simulation passe par bin/lance). Aucune donnée, rien sur Garage.
+provenance (SHA-256), rapport TSV, commandes (la simulation passe par bin/lance), jeu à sujets en source locale (cohorte
+E140). Aucune donnée, rien sur Garage.
 
     python3 -m unittest discover -s tools/tests -v
 """
+import contextlib
 import copy
+import io
 import json
 import sys
 import tempfile
@@ -102,6 +105,58 @@ class Crl(unittest.TestCase):
         self.assertTrue(c["mesh"][1].startswith("gyroxide clean /tmp/t/crl/bids/derivatives/gyroxide/sub-crl/ses-21"))
 
 
+class Cohorte(unittest.TestCase):
+    """Jeu à sujets lu dans une source locale (cohorte E140, E146) : participants et séances sans Garage, âges en jours,
+    segmentation seule (pas de T2w), surface de contrôle propre à chaque séance."""
+
+    def source(self, t, ages=(165.0, 230.0, 297.0)):
+        import nibabel as nib
+        src = Path(t) / "source"
+        (src / "sub-s1").mkdir(parents=True)
+        (src / "participants.tsv").write_text("participant_id\nsub-s1\nsub-s2\n")
+        (src / "sub-s1" / "sub-s1_sessions.tsv").write_text(
+            "session_id\tage_jours\n" + "".join(f"ses-{k}\t{a}\n" for k, a in zip((10, 20, 30), ages)))
+        for k in (10, 20, 30):
+            anat = src / "derivatives" / "medx-bounti" / "sub-s1" / f"ses-{k}" / "anat"
+            anat.mkdir(parents=True)
+            lab = np.zeros((8, 8, 8), np.int16)
+            lab[2:6, 2:6, 2:6] = 5
+            lab[3:5, 3:5, 3:5] = 19
+            nib.save(nib.Nifti1Image(lab, np.eye(4)), anat / f"sub-s1_ses-{k}_desc-bounti_dseg.nii.gz")
+        return src
+
+    def manifeste(self, src):
+        import os
+        os.environ["COHORTE_E140"] = str(src)
+        return bench.lire(ROOT / "benchmarks/cohorte-e140.toml")
+
+    def test_participant_seances_bids_sans_t2w(self):
+        import nibabel as nib
+        with tempfile.TemporaryDirectory() as t:
+            m = bench.choisir_participant(self.manifeste(self.source(t)), "s1")
+            self.assertEqual(m["temps"]["ages"], [165, 230, 297])
+            self.assertEqual(m["jeu"]["nom"], "cohorte-e140-s1")
+            self.assertAlmostEqual(bench.temps_normalise(m, 230), 65 / 132)
+            self.assertEqual(bench.source_locale(m, t), Path(t) / "source")
+            with contextlib.redirect_stdout(io.StringIO()):
+                bench.bids(m, t)
+            d = bench.dossier_jeu(m, t) / "bids"
+            sub = bench.participant(m)
+            seg = d / "derivatives" / "medx-bounti" / f"sub-{sub}" / "ses-230" / "anat" / f"sub-{sub}_ses-230_desc-bounti_dseg.nii.gz"
+            self.assertEqual(sorted(np.unique(np.asarray(nib.load(seg).dataobj))), [0, 5, 19])  # identité BOUNTI-19
+            self.assertEqual(list((d / f"sub-{sub}" / "ses-230" / "anat").iterdir()), [])  # pas de T2w
+            ctl = bench.motif(m["surfaces"]["controle"], 297, cote="L", **bench.contexte(m, 297))
+            self.assertEqual(ctl, "controle/sub-s1/ses-30/anat/sub-s1_ses-30_hemi-L_midthickness.surf.gii")
+
+    def test_deux_seances_au_meme_age(self):
+        with tempfile.TemporaryDirectory() as t:
+            m = self.manifeste(self.source(t, ages=(200.2, 199.9, 297.0)))
+            with self.assertRaises(SystemExit):
+                bench.choisir_participant(m, "s1")
+            with self.assertRaises(SystemExit):
+                bench.choisir_participant(self.manifeste(self.source(Path(t) / "b")), "absent")
+
+
 class LoiAire(unittest.TestCase):
     def test_loi_suit_l_aire(self):
         m = bench.lire(ROOT / "benchmarks/macaque-onprc.toml")
@@ -187,6 +242,46 @@ class Calage(unittest.TestCase):
             self.assertTrue((j / "cale.ok").is_file())
             self.assertEqual(bench.lire_loi(j / "simulation.toml")[1], [0.0, 0.3, 0.6, 0.9, 1.2, 1.5])
 
+    def test_age_sans_mesure(self):
+        """Un âge absent de la mesure (simulation arrêtée, sortie trop loin) : ni calage, ni cale.ok, loi inchangée."""
+        import tempfile
+        for rapports in ([1.0, 0.98, 1.03], [1.0, 0.98, 1.03, 0.97, 1.04, float("nan")], []):
+            with tempfile.TemporaryDirectory() as d:
+                m, j = self._jeu(d, rapports)
+                loi = (j / "simulation.toml").read_text()
+                (j / "cale.ok").write_text("passe précédente\n")
+                with self.assertRaisesRegex(bench.MesureIncomplete, "38"):
+                    bench.caler(m, d, 1)
+                self.assertFalse((j / "cale.ok").exists())
+                self.assertEqual((j / "simulation.toml").read_text(), loi)
+                self.assertFalse((j / "simulation_p1.toml").exists())
+
+    def test_age_sans_mesure_code_de_sortie(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            self._jeu(d, [1.0, 0.98, 1.03])
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                rc = bench.main([str(ROOT / "benchmarks/furet-ohsu.toml"), "--travail", d, "--etapes", "caler"])
+            self.assertEqual(rc, 1)
+            self.assertIn("26, 32, 38", err.getvalue())
+
+    def test_ages_a_caler(self):
+        m = bench.lire(ROOT / "benchmarks/furet-ohsu.toml")
+        self.assertEqual(bench.ages_a_caler(m), [8, 14, 20, 26, 32, 38])
+        m["maillage"]["depart"] = 14
+        self.assertEqual(bench.ages_a_caler(m), [14, 20, 26, 32, 38])
+
+    def test_cale_resolution_sans_variante(self):
+        """--resolution seule : fichier cale propre à la résolution, pas de KeyError, cale.ok du jeu intact."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            m, j = self._jeu(d, [1.0, 0.98, 1.03, 0.97, 1.04, 0.96])
+            m["_resolution"] = 0.25
+            (j / "simulation_p1.tsv").rename(j / "simulation-r025_p1.tsv")
+            bench.caler(m, d, 1)
+            self.assertTrue((j / "cale-r025.ok").is_file())
+            self.assertFalse((j / "cale.ok").exists())
+
     def test_variante_h(self):
         import tempfile
         with tempfile.TemporaryDirectory() as d:
@@ -200,16 +295,21 @@ class Calage(unittest.TestCase):
 
     def test_resolution_commande(self):
         import tempfile
+        import contextlib
+        import io
         from unittest import mock
         m = bench.lire(ROOT / "benchmarks/crl.toml")
         m["_resolution"] = 0.25
         with tempfile.TemporaryDirectory() as d, mock.patch.object(bench, "maillage_resolution", return_value=0), \
                 mock.patch.object(bench, "config_loi", return_value=Path(d) / "crl/simulation-r025.toml"), \
                 mock.patch.object(bench, "gyroxide_exe", return_value="/bin/g"), \
-                mock.patch.object(bench.subprocess, "run") as run:
-            run.return_value.returncode = 0
+                mock.patch.object(bench.subprocess, "Popen") as run, contextlib.redirect_stdout(io.StringIO()):
+            run.return_value.stdout = iter(["     9    1.0000   1e-4   2e0   6.3   0.8   0.8   1.8      0   1.1s\n"])
+            run.return_value.wait.return_value = 0
             self.assertEqual(bench.executer(m, d, 1), 0)
             args = run.call_args[0][0]
+            # sortie de gyroxide recopiée pour l'étape qc
+            self.assertIn("1.0000", (Path(d) / "crl" / "journaux" / "run-completr025.log").read_text())
         self.assertEqual(args[0], "/bin/g")
         self.assertEqual(args[args.index("--config") + 1], str(Path(d) / "crl/simulation-r025.toml"))
         self.assertEqual(args[args.index("--label") + 1], "completr025")

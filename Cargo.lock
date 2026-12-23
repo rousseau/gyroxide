@@ -3287,6 +3287,7 @@ dependencies = [
  "serde_json",
  "surfoxide-core",
  "surfoxide-io",
+ "surfoxide-remesh",
 ]
 
 [[package]]
@@ -6168,14 +6169,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
+name = "surfoxide-check"
+version = "0.1.0"
+source = "git+https://github.com/rousseau/surfoxide?rev=171722ef20837c940d7edc86a9af1b87863f4902#171722ef20837c940d7edc86a9af1b87863f4902"
+dependencies = [
+ "rayon",
+ "robust",
+ "serde",
+ "surfoxide-core",
+]
+
+[[package]]
 name = "surfoxide-core"
 version = "0.1.0"
-source = "git+https://github.com/rousseau/surfoxide?rev=dc02bf7a24ae8e2dd0aec24ae5b16001c6392fb3#dc02bf7a24ae8e2dd0aec24ae5b16001c6392fb3"
+source = "git+https://github.com/rousseau/surfoxide?rev=171722ef20837c940d7edc86a9af1b87863f4902#171722ef20837c940d7edc86a9af1b87863f4902"
 
 [[package]]
 name = "surfoxide-io"
 version = "0.1.0"
-source = "git+https://github.com/rousseau/surfoxide?rev=dc02bf7a24ae8e2dd0aec24ae5b16001c6392fb3#dc02bf7a24ae8e2dd0aec24ae5b16001c6392fb3"
+source = "git+https://github.com/rousseau/surfoxide?rev=171722ef20837c940d7edc86a9af1b87863f4902#171722ef20837c940d7edc86a9af1b87863f4902"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -6189,9 +6201,18 @@ dependencies = [
 [[package]]
 name = "surfoxide-metrics"
 version = "0.1.0"
-source = "git+https://github.com/rousseau/surfoxide?rev=dc02bf7a24ae8e2dd0aec24ae5b16001c6392fb3#dc02bf7a24ae8e2dd0aec24ae5b16001c6392fb3"
+source = "git+https://github.com/rousseau/surfoxide?rev=171722ef20837c940d7edc86a9af1b87863f4902#171722ef20837c940d7edc86a9af1b87863f4902"
 dependencies = [
  "robust",
+ "surfoxide-core",
+]
+
+[[package]]
+name = "surfoxide-remesh"
+version = "0.1.0"
+source = "git+https://github.com/rousseau/surfoxide?rev=171722ef20837c940d7edc86a9af1b87863f4902#171722ef20837c940d7edc86a9af1b87863f4902"
+dependencies = [
+ "surfoxide-check",
  "surfoxide-core",
 ]
 
