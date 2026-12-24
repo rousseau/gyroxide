@@ -50,6 +50,25 @@ struct Run {
     gp0: Vec<f64>,
     t0: f64,
     step0: usize,
+    /// Calendrier de pas fixé d'avance : facteur de pas de base, et (M, f) = facteur multiplié par f à partir du pas M
+    /// de l'intervalle (--dt-switch M --dt-mult f). Le même calendrier sert à l'aller, au rejeu et à l'adjoint.
+    sf0: f64,
+    sched: Option<(usize, f64)>,
+}
+
+impl Run {
+    /// Facteur de pas du pas `i` de l'intervalle (compté depuis le départ).
+    fn sf_at(&self, i: usize) -> f64 {
+        match self.sched {
+            Some((m, f)) if i >= m => self.sf0 * f,
+            _ => self.sf0,
+        }
+    }
+    /// Règle le pas de la simulation pour le pas `i` et le renvoie.
+    fn set_step(&mut self, i: usize) -> f64 {
+        self.sim.params.dynamics.step_factor = self.sf_at(i);
+        self.sim.dt()
+    }
 }
 
 impl Run {
@@ -171,6 +190,7 @@ fn forward(
                 r.sim.step,
             ));
         }
+        r.set_step(i);
         r.sim.step();
     }
     (r.sim.positions(), cks)
@@ -505,6 +525,13 @@ fn main() {
         gp0: read(&ckpt.join("growth_prev.npy")),
         t0,
         step0: st["step"].as_u64().unwrap() as usize,
+        sf0: params.dynamics.step_factor,
+        sched: opt("--dt-switch").map(|m| {
+            (
+                m.parse().expect("--dt-switch : un nombre de pas"),
+                flag("--dt-mult", 2.0),
+            )
+        }),
     };
     // Nœud de temps dérivé : le premier après le départ (fin de l'intervalle).
     r.knot = match opt("--knot") {
@@ -524,8 +551,8 @@ fn main() {
     }
     r.set_table(&params);
     let dt = r.sim.dt();
+    let dt0 = dt; // pas de base (le calendrier le multiplie)
     let (rho, damp) = (params.dynamics.density, params.dynamics.damping);
-    let c = 1.0 - dt * damp / rho;
     // Cible : prep/target.npy, ou --target (déjà alignée sur le repère de la simulation, sommets de surface).
     let target = npy::read(opt("--target").map_or(prep.join("target.npy"), PathBuf::from))
         .unwrap()
@@ -748,11 +775,16 @@ fn main() {
         // Rejeu de la tranche : états x_i et croissances s_i en début de pas, temps t_i (sur le device).
         r.sim.restore(xc, vc, gc, *tc, *sc);
         let mut hist: Vec<(V3, T1, f64)> = Vec::with_capacity(len);
-        for _ in 0..len {
+        for k in 0..len {
             hist.push((r.sim.x.clone(), r.sim.growth_tensor(), r.sim.t));
+            r.set_step(seg * every + k);
             r.sim.step();
         }
         for (k, (x, s, t)) in hist.iter().enumerate().rev() {
+            // Pas de ce pas (calendrier) : dt et amortissement c en dépendent.
+            r.set_step(seg * every + k);
+            let dt = r.sim.dt();
+            let c = 1.0 - dt * damp / rho;
             let g = lv.add(&lx.mul_scalar(dt));
             let mu = g.mul_scalar(dt / rho);
             let tq = Instant::now();
@@ -808,7 +840,8 @@ fn main() {
             // s_i = g_m(t_{i-1}) a(t_{i-1}) : dépend de la table sauf au premier pas (croissance du point de reprise).
             let global = seg * every + k;
             if global > 0 {
-                let tp = t - dt;
+                // Temps du pas précédent, avec son propre pas.
+                let tp = t - r.sf_at(global - 1) / r.sf0 * dt0;
                 let wgt = r.weight(tp) * r.a_scale;
                 let wgt0 = if r.knot > 0 {
                     r.weight_of(r.knot - 1, tp) * r.a_scale
