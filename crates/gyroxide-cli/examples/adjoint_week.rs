@@ -86,8 +86,8 @@
 //! loss on high-pass positions x - S^k x (S: neighbour averaging on the surface); + beta/2
 //! sum over edges of the squared difference of (theta - theta0) (smooth corrections only).
 //! Gradient: K lambda = dL/dx (K = -dF/dx, CG with finite-difference products of the total
-//! force), then dL/ds = lambda . dF/ds by one reverse-mode pass of the regular elastic
-//! branch (Burn autodiff). Optimiser: L-BFGS with Armijo backtracking.
+//! force; MINRES where K is indefinite), then dL/ds = lambda . dF/ds by one reverse-mode pass, each
+//! element in its own branch of the law (Burn autodiff). Optimiser: L-BFGS with Armijo backtracking.
 // Research tool, linted in CI since the gradient test (`--features autodiff`): style lints of the old code are allowed.
 #![allow(
     clippy::needless_range_loop,
@@ -99,14 +99,18 @@ use burn::tensor::{Device, DeviceKind, FloatDType, Tensor, TensorData};
 use gyroxide_mesh::{netgen, vtk};
 use gyroxide_model::{NodalTable, Params, Schedule};
 use gyroxide_sim::algebra::{to_f64, V3};
-use gyroxide_sim::elastic::{forces_regular, Thickness};
+use gyroxide_sim::elastic::{growth_adjoint, Thickness};
 use gyroxide_sim::Simulation;
 use gyroxide_validate::npy;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+#[path = "minres/mod.rs"]
+mod minres;
 #[path = "reparam/mod.rs"]
 mod reparam;
+
+use minres::minres;
 
 /// Relative residual of the adjoint CG above which the gradient is reported as unresolved (or `--cg-tol` if larger).
 const GRADIENT_RES: f64 = 1e-2;
@@ -140,7 +144,7 @@ impl GradientLog {
             let why = if it >= cap {
                 "iteration cap (--cg)"
             } else {
-                "negative curvature or non-finite residual"
+                "non-finite residual or breakdown of MINRES"
             };
             println!("WARNING {what}: gradient not resolved, CG stopped after {it} it with residual {res:.1e}: {why}");
         }
@@ -1490,9 +1494,9 @@ impl Problem {
             .collect()
     }
 
-    /// Solves (K + sigma I) lambda = b by preconditioned CG; stops on negative curvature or
-    /// a non-finite residual and returns the iterate of smallest residual (near buckling K is
-    /// indefinite and the residual can grow by orders of magnitude before p.Kp turns negative).
+    /// Solves (K + sigma I) lambda = b by preconditioned CG and returns the iterate of smallest residual. Where a
+    /// crushed element or buckling makes K indefinite, CG meets a direction of negative curvature (its residual can
+    /// grow by orders of magnitude before): MINRES then takes over, see [`minres()`].
     fn adjoint(&self, x: &[[f64; 3]], b: &[[f64; 3]], sigma: f64, iters: usize) -> (Vec<[f64; 3]>, usize, f64) {
         // Fixed nodes: K is the identity there and the loss does not act on them.
         let b: Vec<[f64; 3]> = b
@@ -1551,6 +1555,7 @@ impl Problem {
         let mut rr = b2;
         let mut it = 0;
         let (mut best, mut best_rr) = (lam.clone(), rr);
+        let mut negative = false;
         while it < iters && rr > self.cg_tol * self.cg_tol * b2 {
             let mut kp = if exact { self.k_mul(x, &p) } else { self.k_mul_fd(x, &p) };
             axpy(&mut kp, sigma + self.visc, &p);
@@ -1566,6 +1571,7 @@ impl Problem {
                         save_rows(PathBuf::from(path), &p);
                     }
                 }
+                negative = true;
                 break;
             }
             let alpha = rz / pkp;
@@ -1591,10 +1597,35 @@ impl Problem {
             }
             it += 1;
         }
+        // Only when CG left the system unresolved: a free body has rotation modes of zero stiffness, whose curvature is
+        // negative by round-off late in a solve that is already accurate, and MINRES would amplify them.
+        if negative && best_rr > (GRADIENT_RES * GRADIENT_RES).max(self.cg_tol * self.cg_tol) * b2 {
+            let operator = |v: &[[f64; 3]]| {
+                let mut kv = if exact { self.k_mul(x, v) } else { self.k_mul_fd(x, v) };
+                axpy(&mut kv, sigma + self.visc, v);
+                project(&mut kv);
+                kv
+            };
+            let precondition = |v: &[[f64; 3]]| {
+                let mut z = self.precondition(v);
+                project(&mut z);
+                z
+            };
+            let mut r0 = b.to_vec();
+            project(&mut r0);
+            axpy(&mut r0, -1.0, &operator(&best));
+            let target = self.cg_tol * b2.sqrt();
+            let (d, n, res) = minres(operator, precondition, r0, target, iters - it);
+            it += n;
+            if res < best_rr.sqrt() {
+                axpy(&mut best, 1.0, &d);
+                best_rr = res * res;
+            }
+        }
         (best, it, (best_rr / b2).sqrt())
     }
 
-    /// lambda . dF/ds per tetrahedron (one reverse-mode pass of the regular elastic branch).
+    /// lambda . dF/ds per tetrahedron (one reverse-mode pass, each element in its own branch).
     fn vjp_growth(&self, x: &[[f64; 3]], s: &[f64], lam: &[[f64; 3]]) -> Vec<f64> {
         let dev = self.ad.device.clone();
         let xv = V3::from_rows(x, &dev);
@@ -1612,16 +1643,16 @@ impl Problem {
             &dev,
         );
         let mat = self.ad.params.material_at(self.sim.t);
-        let f = forces_regular(
+        let l = growth_adjoint(
             self.ad.precomputed(),
             &mat,
             &xv,
+            &lv,
             &st,
             &Thickness::PerTet(h),
             self.ad.core_growth().as_ref(),
             self.ad.radial_growth().as_ref(),
         );
-        let l = (f.x * lv.x).sum() + (f.y * lv.y).sum() + (f.z * lv.z).sum();
         let grads = l.backward();
         finite0(to_f64(st.grad(&grads).expect("gradient w.r.t. growth")))
     }
@@ -1677,16 +1708,16 @@ impl Problem {
         });
         let h = t1(&self.thick);
         let mat = self.ad.params.material_at(self.sim.t);
-        let f = forces_regular(
+        let l = growth_adjoint(
             self.ad.precomputed(),
             &mat,
             &xv,
+            &lv,
             &st,
             &Thickness::PerTet(h),
             core.as_ref(),
             ct.as_ref(),
         );
-        let l = (f.x * lv.x).sum() + (f.y * lv.y).sum() + (f.z * lv.z).sum();
         let grads = l.backward();
         let mut gc = if want_c {
             to_f64(

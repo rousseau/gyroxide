@@ -470,7 +470,7 @@ impl Simulation {
     }
 
     /// K v = -dF/dx . v at `x` with the current growth, contact lists and time: elastic part
-    /// exact (forward mode, regular branch), contact and mid-plane by their linear, symmetric
+    /// exact (forward mode, each element in its own branch), contact and mid-plane by their linear, symmetric
     /// (Gauss-Newton) tangents.
     pub fn stiffness_product(&self, x: &[[f64; 3]], v: &[[f64; 3]]) -> Vec<[f64; 3]> {
         assert!(

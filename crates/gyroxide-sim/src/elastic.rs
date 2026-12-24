@@ -395,9 +395,201 @@ pub fn forces_full(
     )
 }
 
-/// Directional derivative dF_reg/dx . v of the regular-branch elastic force (forward mode,
-/// exact): K v = -force_tangent(..). Same growth and thickness conventions as
-/// [`forces_regular`]; elements outside the regular branch use its formula too.
+/// Frobenius product A : B per tetrahedron.
+fn frob(a: &M3, b: &M3) -> T1 {
+    (0..3)
+        .flat_map(|r| (0..3).map(move |c| (r, c)))
+        .map(|(r, c)| a.get(r, c) * b.get(r, c))
+        .reduce(|s, t| s + t)
+        .unwrap()
+}
+
+/// Mean over the 4 nodes of each tetrahedron of a nodal field.
+fn mean4(pre: &Precomputed, t: &T1) -> T1 {
+    let s: [T1; 4] = std::array::from_fn(|k| t.clone().select(0, pre.tet_nodes[k].clone()));
+    (s[0].clone() + s[1].clone() + s[2].clone() + s[3].clone()) / 4.0
+}
+
+/// Edges of each tetrahedron from its first node, as columns.
+fn edges(pre: &Precomputed, x: &V3) -> M3 {
+    let xs: [V3; 4] = std::array::from_fn(|k| x.select(&pre.tet_nodes[k]));
+    M3::from_cols(&xs[1].sub(&xs[0]), &xs[2].sub(&xs[0]), &xs[3].sub(&xs[0]))
+}
+
+/// Derivative of the cofactor matrix adj(F)^T along dF: exact and without division by J (the cofactors are
+/// quadratic in F), so that flat and inverted elements need no special case.
+fn cofactor_tangent(f: &M3, df: &M3) -> M3 {
+    let (f0, f1, f2) = (f.col(0), f.col(1), f.col(2));
+    let (d0, d1, d2) = (df.col(0), df.col(1), df.col(2));
+    M3::from_cols(
+        &d1.cross(&f2).add(&f1.cross(&d2)),
+        &d2.cross(&f0).add(&f2.cross(&d0)),
+        &d0.cross(&f1).add(&f0.cross(&d1)),
+    )
+}
+
+/// First Piola-Kirchhoff stress of one evaluation point and what its derivative needs.
+struct StressPoint<'a> {
+    mat: &'a Material,
+    f: M3,
+    cof: M3,
+    j: T1,
+    mu: T1,
+    /// Pressure K [(1 - beta)(Ja - 1) + beta (J - 1)].
+    kja: T1,
+    eig: SymEigen,
+    /// Elements in the regular branch (same criterion as the forces).
+    regular: Tensor<1, burn::tensor::Bool>,
+}
+
+impl<'a> StressPoint<'a> {
+    fn new(mat: &'a Material, f: M3, ja: &T1, mu: T1) -> Self {
+        let j = f.det();
+        let beta = mat.vol_stab;
+        let kja = (ja.clone() - 1.0) * (mat.bulk * (1.0 - beta)) + (j.clone() - 1.0) * (mat.bulk * beta);
+        let eig = sym_eigen(&f.transpose().matmul(&f));
+        let regular = eig
+            .lambda_min
+            .clone()
+            .greater_equal_elem(mat.eps * mat.eps)
+            .bool_and(j.clone().greater_elem(0.0));
+        let cof = f.adjugate().transpose();
+        Self {
+            mat,
+            f,
+            cof,
+            j,
+            mu,
+            kja,
+            eig,
+            regular,
+        }
+    }
+
+    /// J in the regular branch, 1 elsewhere: the powers of J of the unselected formula stay finite.
+    fn j_regular(&self) -> T1 {
+        self.j.clone().mask_fill(self.regular.clone().bool_not(), 1.0)
+    }
+
+    /// P, with the branch of each element.
+    fn piola(&self) -> M3 {
+        let j = self.j_regular();
+        let b = self.f.matmul(&self.f.transpose());
+        let eye = M3::identity(self.j.dims()[0], &self.j.device());
+        let sigma = b
+            .sub(&eye.mul_s(&(b.trace() / 3.0)))
+            .mul_s(&(self.mu.clone() / (j.clone() * pow23(j))))
+            .add(&eye.mul_s(&self.kja));
+        let (p_inv, _, _) = inverted_branch(&self.f, &self.j, &self.eig, &self.mu, &self.kja, self.mat);
+        p_inv.where_(&self.regular, &sigma.matmul(&self.cof))
+    }
+
+    /// dP along dF at fixed nodal-averaged Ja (the J of the element itself, weight `vol_stab`, does vary).
+    fn tangent(&self, df: &M3) -> M3 {
+        let dcof = cofactor_tangent(&self.f, df);
+        let dj = frob(&self.cof, df);
+        // Volumetric part, common to both branches: d(kja cof F).
+        let vol = dcof
+            .mul_s(&self.kja)
+            .add(&self.cof.mul_s(&(dj.clone() * (self.mat.bulk * self.mat.vol_stab))));
+        // Deviatoric part of the regular branch: d(mu J^(-5/3) dev(B) cof F).
+        let j = self.j_regular();
+        let eye = M3::identity(self.j.dims()[0], &self.j.device());
+        let dev = |b: &M3| b.sub(&eye.mul_s(&(b.trace() / 3.0)));
+        let dev_b = dev(&self.f.matmul(&self.f.transpose()));
+        let ddev_b = dev(&df.matmul(&self.f.transpose()).add(&self.f.matmul(&df.transpose())));
+        let coef = self.mu.clone() / (j.clone() * pow23(j.clone()));
+        let dcoef = coef.clone() * dj / j * (-5.0 / 3.0);
+        let reg = dev_b
+            .mul_s(&dcoef)
+            .add(&ddev_b.mul_s(&coef))
+            .matmul(&self.cof)
+            .add(&dev_b.mul_s(&coef).matmul(&dcof));
+        inverted_deviatoric_tangent(&self.f, df, &self.eig, &self.mu, self.mat)
+            .where_(&self.regular, &reg)
+            .add(&vol)
+    }
+}
+
+/// Derivative along dF of the deviatoric + floor part of [`inverted_branch`] (its volumetric part is kja cof F).
+///
+/// With the signed principal stretches l1 <= l2 <= l3 (F = U diag(l) V^T), that part derives from
+/// W = mu/(3 p23) [3/2 (s + eps^2) + (2 eps - s/eps) d] + k/2 d^2, d = l1 - eps, s = l2^2 + l3^2, q = l2 l3,
+/// p23 = (eps q)^(2/3). In the principal frame, dP is the Hessian of W on the diagonal and, for each pair (i, j),
+/// the divided differences (p_i -+ p_j) / (l_i -+ l_j) off the diagonal. W depends on l2 and l3 through s and q
+/// only: the pair (2, 3) has a closed form, regular at l2 = l3. The law is not symmetric in (l1, l2): P jumps where
+/// l1 = +-l2, and the denominators of the pairs (1, 2) and (1, 3) are floored there.
+fn inverted_deviatoric_tangent(f: &M3, df: &M3, eig: &SymEigen, mu: &T1, mat: &Material) -> M3 {
+    const FLOOR: f64 = 1e-3; // smallest stretch and stretch difference in a denominator
+    let (eps, k) = (mat.eps, mat.k_inverted);
+    let mut v = eig.vectors.clone();
+    let flip = v.det().lower_elem(0.0);
+    v.set_col(0, &v.col(0).where_(&flip, &v.col(0).neg()));
+    let l2 = eig.values[1].clone().clamp_min(FLOOR * FLOOR).sqrt();
+    let l3 = eig.values[2].clone().clamp_min(FLOOR * FLOOR).sqrt();
+    let u1 = f.mul_vec(&v.col(1)).mul(&l2.clone().recip());
+    let u2 = f.mul_vec(&v.col(2)).mul(&l3.clone().recip());
+    // U and V right-handed: l1 carries the sign of J and goes smoothly through 0.
+    let u0 = u1.cross(&u2);
+    let l1 = u0.dot(&f.mul_vec(&v.col(0)));
+    let u = M3::from_cols(&u0, &u1, &u2);
+
+    let d = l1.clone() - eps;
+    let s = l2.clone() * l2.clone() + l3.clone() * l3.clone();
+    let q = l2.clone() * l3.clone();
+    let m3 = mu.clone() / pow23(q.clone() * eps) / 3.0;
+    let mq = m3.clone() / q.clone() * (-2.0 / 3.0); // d m3 / dq
+    let e1 = (-s.clone() / eps).add_scalar(2.0 * eps);
+    let bracket = s.add_scalar(eps * eps) * 1.5 + e1.clone() * d.clone();
+    let slope = (-d.clone() / eps).add_scalar(1.5);
+    // First and second derivatives of W(d, s, q); W_ss = 0, W_dd = k.
+    let (w_d, w_s, w_q) = (
+        m3.clone() * e1.clone() + d * k,
+        m3.clone() * slope.clone(),
+        mq.clone() * bracket.clone(),
+    );
+    let (w_ds, w_dq, w_sq) = (-m3.clone() / eps, mq.clone() * e1, mq * slope);
+    let w_qq = m3 * bracket / (q.clone() * q) * (10.0 / 9.0);
+    let p1 = w_d;
+    let p2 = l2.clone() * w_s.clone() * 2.0 + l3.clone() * w_q.clone();
+    let p3 = l3.clone() * w_s.clone() * 2.0 + l2.clone() * w_q.clone();
+
+    let h = u.transpose().matmul(df).matmul(&v);
+    let (d1, d2, d3) = (h.get(0, 0), h.get(1, 1), h.get(2, 2));
+    let ds = (l2.clone() * d2.clone() + l3.clone() * d3.clone()) * 2.0;
+    let dq = l3.clone() * d2.clone() + l2.clone() * d3.clone();
+    let dws = w_ds.clone() * d1.clone() + w_sq.clone() * dq.clone();
+    let dwq = w_dq.clone() * d1.clone() + w_sq * ds.clone() + w_qq * dq.clone();
+    let r11 = d1 * k + w_ds * ds + w_dq * dq;
+    let r22 = (d2.clone() * w_s.clone() + l2.clone() * dws.clone()) * 2.0
+        + d3.clone() * w_q.clone()
+        + l3.clone() * dwq.clone();
+    let r33 = (d3 * w_s.clone() + l3.clone() * dws) * 2.0 + d2 * w_q.clone() + l2.clone() * dwq;
+    // Pair (i, j): dP_ij = a h_ij + b h_ji, dP_ji = a h_ji + b h_ij.
+    let pair = |a: &T1, b: &T1, i: usize, j: usize| {
+        (
+            a.clone() * h.get(i, j) + b.clone() * h.get(j, i),
+            a.clone() * h.get(j, i) + b.clone() * h.get(i, j),
+        )
+    };
+    let with_l1 = |p: &T1, l: &T1| {
+        let diff = (p.clone() - p1.clone()) / (l.clone() - l1.clone()).clamp_min(FLOOR);
+        let sum = (p.clone() + p1.clone()) / (l.clone() + l1.clone()).clamp_min(FLOOR);
+        ((diff.clone() + sum.clone()) / 2.0, (diff - sum) / 2.0)
+    };
+    let (a12, b12) = with_l1(&p2, &l2);
+    let (a13, b13) = with_l1(&p3, &l3);
+    let (r12, r21) = pair(&a12, &b12, 0, 1);
+    let (r13, r31) = pair(&a13, &b13, 0, 2);
+    let (r23, r32) = pair(&(w_s * 2.0), &(-w_q), 1, 2);
+    let r = M3 {
+        m: [[r11, r12, r13], [r21, r22, r23], [r31, r32, r33]],
+    };
+    u.matmul(&r).matmul(&v.transpose())
+}
+
+/// Directional derivative dF/dx . v of the elastic force (forward mode, exact, each element in its own
+/// branch): K v = -force_tangent(..). Same growth and thickness conventions as [`forces_regular`].
 #[allow(clippy::too_many_arguments)]
 pub fn force_tangent(
     pre: &Precomputed,
@@ -409,83 +601,66 @@ pub fn force_tangent(
     core: Option<&M3>,
     radial: Option<&T1>,
 ) -> V3 {
-    let nt = pre.n_tets;
-    let device = x.x.device();
-    let frob = |a: &M3, b: &M3| -> T1 {
-        (0..3)
-            .flat_map(|r| (0..3).map(move |c| (r, c)))
-            .map(|(r, c)| a.get(r, c) * b.get(r, c))
-            .reduce(|s, t| s + t)
-            .unwrap()
-    };
-    let d_over_h = match thickness {
-        Thickness::Uniform(h) => pre.d_mean.clone() / *h,
-        Thickness::PerTet(h) => pre.d_mean.clone() / h.clone(),
-    };
-    let gm = pre.gr_mean.clone() / ((d_over_h - 1.0) * 10.0).exp().add_scalar(1.0);
-    let mu = (gm.clone() * (mat.mu_gray - mat.mu_white)).add_scalar(mat.mu_white);
-    let n = &pre.growth_normal;
-    let nn = M3::from_cols(&n.mul(&n.x), &n.mul(&n.y), &n.mul(&n.z));
-    let eye = M3::identity(nt, &device);
-    let mut g = eye.add(&eye.sub(&nn).mul_s(growth));
-    if mat.wm_growth != 0.0 {
-        g = g.add(&eye.mul_s(&((-gm.clone()).add_scalar(1.0) * mat.wm_growth)));
-    }
-    if let Some(u) = core {
-        g = g.add(&u.sub(&eye).mul_s(&(-gm.clone()).add_scalar(1.0)));
-    }
-    if let Some(c) = radial {
-        g = g.add(&nn.mul_s(&(gm * c.clone())));
-    }
-    let ar = g.matmul(&pre.ar0);
+    let (ar, gm) = grown_reference(pre, mat, growth, thickness, core, radial);
+    let mu = (gm * (mat.mu_gray - mat.mu_white)).add_scalar(mat.mu_white);
+    let (a, da) = (edges(pre, x), edges(pre, v));
 
-    let xs: [V3; 4] = std::array::from_fn(|k| x.select(&pre.tet_nodes[k]));
-    let vs: [V3; 4] = std::array::from_fn(|k| v.select(&pre.tet_nodes[k]));
-    let a = M3::from_cols(&xs[1].sub(&xs[0]), &xs[2].sub(&xs[0]), &xs[3].sub(&xs[0]));
-    let da = M3::from_cols(&vs[1].sub(&vs[0]), &vs[2].sub(&vs[0]), &vs[3].sub(&vs[0]));
-
-    // Nodal-averaged J and its derivative (d det A = adj(A)^T : dA).
+    // Nodal-averaged J and its derivative (d det A = cof(A) : dA).
     let q0 = ar.det() / 24.0;
     let q = a.det() / 24.0;
     let dq = frob(&a.adjugate().transpose(), &da) / 24.0;
     let vn0 = gather_nodes(pre, [q0.clone(), q0.clone(), q0.clone(), q0]);
     let vn = gather_nodes(pre, [q.clone(), q.clone(), q.clone(), q]);
     let dvn = gather_nodes(pre, [dq.clone(), dq.clone(), dq.clone(), dq]);
-    let jn = vn / vn0.clone();
-    let djn = dvn / vn0;
-    let mean4 = |t: &T1| {
-        let s: [T1; 4] = std::array::from_fn(|k| t.clone().select(0, pre.tet_nodes[k].clone()));
-        (s[0].clone() + s[1].clone() + s[2].clone() + s[3].clone()) / 4.0
-    };
     let ari = ar.inverse();
-    let f = a.matmul(&ari);
-    let df = da.matmul(&ari);
-    let j = f.det();
-    let adjf = f.adjugate();
-    let dj = frob(&adjf.transpose(), &df);
-    let beta = mat.vol_stab;
-    let kja = (mean4(&jn) - 1.0) * (mat.bulk * (1.0 - beta)) + (j.clone() - 1.0) * (mat.bulk * beta);
-    let dkja = mean4(&djn) * (mat.bulk * (1.0 - beta)) + dj.clone() * (mat.bulk * beta);
-    let b = f.matmul(&f.transpose());
-    let db = df.matmul(&f.transpose()).add(&f.matmul(&df.transpose()));
-    let coef = mu / (j.clone() * pow23(j.clone()));
-    let dcoef = coef.clone() * dj.clone() / j.clone() * (-5.0 / 3.0);
-    let dev_b = b.sub(&eye.mul_s(&(b.trace() / 3.0)));
-    let ddev_b = db.sub(&eye.mul_s(&(db.trace() / 3.0)));
-    let sigma = dev_b.mul_s(&coef).add(&eye.mul_s(&kja));
-    let dsigma = dev_b.mul_s(&dcoef).add(&ddev_b.mul_s(&coef)).add(&eye.mul_s(&dkja));
-    // d adj(F) = adj(F) tr(F^-1 dF) - F^-1 dF adj(F), F^-1 = adj(F) / J.
-    let finv = adjf.mul_s(&j.clone().recip());
-    let dadj = adjf.mul_s(&(dj / j.clone())).sub(&finv.matmul(&df).matmul(&adjf));
-    let dp = dsigma.matmul(&adjf.transpose()).add(&sigma.matmul(&dadj.transpose()));
-    // Inverted or collapsed elements (J <= 0): J^(2/3) and 1/J are not finite there; their tangent
-    // is dropped (their force uses the inverted branch) so that NaN does not reach the Newton and
-    // adjoint solves.
-    let bad = j.lower_equal_elem(1e-6);
-    let dp = M3 {
-        m: dp.m.map(|row| row.map(|e| e.mask_fill(bad.clone(), 0.0))),
-    };
+    let pt = StressPoint::new(mat, a.matmul(&ari), &mean4(pre, &(vn / vn0.clone())), mu);
+    let dja = mean4(pre, &(dvn / vn0));
+    let dp = pt
+        .tangent(&da.matmul(&ari))
+        .add(&pt.cof.mul_s(&(dja * (mat.bulk * (1.0 - mat.vol_stab)))));
     nodal_forces(pre, &ar, &dp)
+}
+
+/// Scalar whose reverse-mode derivative with respect to `growth`, `core` and `radial` is that of lam . F(x), F the
+/// elastic force with each element in its own branch (its value is not lam . F). For the adjoint: gradient of the
+/// loss with respect to the growth, given the adjoint field `lam`.
+///
+/// lam . F = -sum_e V0 P(F, Ja) : L with L = dA(lam) A_r^-1. The derivative of P is applied by hand, by the
+/// symmetry of the elastic tangent (dP[dF] : L = dP[L] : dF): reverse mode only sees A_r, never the
+/// eigenvectors of the inverted branch, whose derivative is singular where two stretches are equal.
+#[allow(clippy::too_many_arguments)]
+pub fn growth_adjoint(
+    pre: &Precomputed,
+    mat: &Material,
+    x: &V3,
+    lam: &V3,
+    growth: &T1,
+    thickness: &Thickness,
+    core: Option<&M3>,
+    radial: Option<&T1>,
+) -> T1 {
+    let detach = |m: &M3| M3 {
+        m: std::array::from_fn(|r| std::array::from_fn(|c| m.get(r, c).detach())),
+    };
+    let (ar, gm) = grown_reference(pre, mat, growth, thickness, core, radial);
+    let mu = (gm.detach() * (mat.mu_gray - mat.mu_white)).add_scalar(mat.mu_white);
+    let (a, da) = (edges(pre, x), edges(pre, lam));
+    let v0 = ar.det() / 6.0;
+    let (q0, q) = (v0.clone() / 4.0, a.det() / 24.0);
+    let vn0 = gather_nodes(pre, [q0.clone(), q0.clone(), q0.clone(), q0]);
+    let vn = gather_nodes(pre, [q.clone(), q.clone(), q.clone(), q]);
+    let ja = mean4(pre, &(vn / vn0));
+    let ari = ar.inverse();
+    let (f, l) = (a.matmul(&ari), da.matmul(&ari));
+
+    // Frozen factors: stress P, tangent dP[L], pressure term.
+    let (v0c, lc) = (v0.clone().detach(), detach(&l));
+    let pt = StressPoint::new(mat, detach(&f), &ja.clone().detach(), mu);
+    let p = pt.piola();
+    let dp = pt.tangent(&lc);
+    let dpress = frob(&pt.cof, &lc) * (mat.bulk * (1.0 - mat.vol_stab));
+    let work = v0 * frob(&p, &lc) + v0c * (frob(&p, &l) + frob(&dp, &f) + dpress * ja);
+    -work.sum()
 }
 
 #[allow(clippy::too_many_arguments)]
