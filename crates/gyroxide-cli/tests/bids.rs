@@ -181,3 +181,64 @@ fn growth_mask_from_vtu_field() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("no node field 'sulc'"));
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+/// `--bids --resume` continues sequence.tsv: 40 steps then 20 more give the same file as 60 steps at once.
+#[test]
+fn resumed_bids_run_keeps_its_sequence() {
+    let root = std::env::temp_dir().join(format!("gyroxide-bids-resume-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let bids_root = root.join("sourcedata");
+    std::fs::create_dir_all(&bids_root).unwrap();
+    let mesh = root.join("ball.mesh");
+    ball_in_mm(&mesh);
+    let run = |label: &str, steps: &str, resume: Option<&std::path::Path>| {
+        let mut args = vec![
+            "run",
+            "--preset",
+            "braingrowth",
+            "--mesh",
+            mesh.to_str().unwrap(),
+            "--backend",
+            "ndarray",
+            "--uniform-growth",
+            "--no-midplane",
+            "--mesh-spacing",
+            "0.4",
+            "--steps",
+            steps,
+            "--surface-every",
+            "20",
+            "--checkpoint-every",
+            "20",
+            "--bids",
+            bids_root.to_str().unwrap(),
+            "--participant",
+            "01",
+            "--label",
+            label,
+            "--hemi",
+            "R",
+        ];
+        if let Some(dir) = resume {
+            args.extend(["--resume", dir.to_str().unwrap()]);
+        }
+        gyroxide_output(&args)
+    };
+    let dir = |label: &str| root.join(format!("derivatives/gyroxide/sub-01/anat/run-{label}"));
+    let ok = |out: std::process::Output| assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    ok(run("entier", "60", None));
+    ok(run("repris", "40", None));
+    let sequence = dir("repris").join("sequence.tsv");
+    let before = std::fs::read_to_string(&sequence).unwrap();
+    // a missing checkpoint stops the run before anything is written
+    assert!(!run("repris", "20", Some(&root.join("absent"))).status.success());
+    assert_eq!(std::fs::read_to_string(&sequence).unwrap(), before);
+    ok(run("repris", "20", Some(&dir("repris").join("checkpoint"))));
+    let seq = gyroxide_io::lire_sequence(&sequence).unwrap();
+    assert_eq!(seq.iter().map(|r| r.step).collect::<Vec<_>>(), [0, 20, 40, 60]);
+    assert_eq!(
+        seq,
+        gyroxide_io::lire_sequence(&dir("entier").join("sequence.tsv")).unwrap()
+    );
+    std::fs::remove_dir_all(&root).unwrap();
+}
