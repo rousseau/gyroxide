@@ -86,8 +86,8 @@
 //! loss on high-pass positions x - S^k x (S: neighbour averaging on the surface); + beta/2
 //! sum over edges of the squared difference of (theta - theta0) (smooth corrections only).
 //! Gradient: K lambda = dL/dx (K = -dF/dx, CG with finite-difference products of the total
-//! force), then dL/ds = lambda . dF/ds by one reverse-mode pass of the regular elastic
-//! branch (Burn autodiff). Optimiser: L-BFGS with Armijo backtracking.
+//! force; MINRES where K is indefinite), then dL/ds = lambda . dF/ds by one reverse-mode pass, each
+//! element in its own branch of the law (Burn autodiff). Optimiser: L-BFGS with Armijo backtracking.
 // Research tool, linted in CI since the gradient test (`--features autodiff`): style lints of the old code are allowed.
 #![allow(
     clippy::needless_range_loop,
@@ -99,7 +99,7 @@ use burn::tensor::{Device, DeviceKind, FloatDType, Tensor, TensorData};
 use gyroxide_mesh::{netgen, vtk};
 use gyroxide_model::{NodalTable, Params, Schedule};
 use gyroxide_sim::algebra::{to_f64, V3};
-use gyroxide_sim::elastic::{forces_regular, Thickness};
+use gyroxide_sim::elastic::{growth_adjoint, Thickness};
 use gyroxide_sim::Simulation;
 use gyroxide_validate::npy;
 use std::path::{Path, PathBuf};
@@ -140,7 +140,7 @@ impl GradientLog {
             let why = if it >= cap {
                 "iteration cap (--cg)"
             } else {
-                "negative curvature or non-finite residual"
+                "non-finite residual or breakdown of MINRES"
             };
             println!("WARNING {what}: gradient not resolved, CG stopped after {it} it with residual {res:.1e}: {why}");
         }
@@ -300,6 +300,82 @@ fn inv3(m: [[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
         [-c(1, 0, 2, 2) / det, c(0, 0, 2, 2) / det, -c(0, 0, 1, 2) / det],
         [c(1, 0, 2, 1) / det, -c(0, 0, 2, 1) / det, c(0, 0, 1, 1) / det],
     ])
+}
+
+/// Preconditioned MINRES (Paige and Saunders 1975; Elman, Silvester and Wathen 2014) for `a` x = b,
+/// `a` symmetric but possibly indefinite, `m` the inverse of a positive definite preconditioner. Stops when the
+/// Euclidean residual is below `target` or after `iters` products; returns the iterate of smallest residual, the
+/// number of products and that residual. The residual is updated with the products of the search directions.
+fn minres(
+    a: impl Fn(&[[f64; 3]]) -> Vec<[f64; 3]>,
+    m: impl Fn(&[[f64; 3]]) -> Vec<[f64; 3]>,
+    b: Vec<[f64; 3]>,
+    target: f64,
+    iters: usize,
+) -> (Vec<[f64; 3]>, usize, f64) {
+    let dot = |p: &[[f64; 3]], q: &[[f64; 3]]| -> f64 {
+        p.iter()
+            .zip(q)
+            .map(|(p, q)| p[0] * q[0] + p[1] * q[1] + p[2] * q[2])
+            .sum()
+    };
+    // c0 u + c1 v + c2 w
+    let combine = |c: [f64; 3], u: &[[f64; 3]], v: &[[f64; 3]], w: &[[f64; 3]]| -> Vec<[f64; 3]> {
+        (0..u.len())
+            .map(|i| std::array::from_fn(|d| c[0] * u[i][d] + c[1] * v[i][d] + c[2] * w[i][d]))
+            .collect()
+    };
+    let zero = vec![[0.0; 3]; b.len()];
+    let mut x = zero.clone();
+    let mut r = b.clone();
+    let mut rn = dot(&r, &r).sqrt();
+    let (mut best, mut best_rn) = (x.clone(), rn);
+    // Lanczos vectors v and z = M v, their norms, search directions w and their products a w.
+    let (mut v0, mut v1) = (zero.clone(), b);
+    let mut z1 = m(&v1);
+    let (mut g0, mut g1) = (1.0, dot(&z1, &v1).max(0.0).sqrt());
+    let (mut w0, mut w1, mut aw0, mut aw1) = (zero.clone(), zero.clone(), zero.clone(), zero);
+    let (mut c0, mut c1, mut s0, mut s1) = (1.0, 1.0, 0.0, 0.0);
+    let mut eta = g1;
+    let mut it = 0;
+    while it < iters && rn > target && g1 > 0.0 {
+        for z in z1.iter_mut().flatten() {
+            *z /= g1;
+        }
+        let az = a(&z1);
+        it += 1;
+        let delta = dot(&az, &z1);
+        let v2 = combine([1.0, -delta / g1, -g1 / g0], &az, &v1, &v0);
+        let z2 = m(&v2);
+        let g2 = dot(&z2, &v2).max(0.0).sqrt();
+        let a0 = c1 * delta - c0 * s1 * g1;
+        let a1 = a0.hypot(g2);
+        let a2 = s1 * delta + c0 * c1 * g1;
+        let a3 = s0 * g1;
+        if !(a1 > 0.0 && a1.is_finite()) {
+            break;
+        }
+        let (c2, s2) = (a0 / a1, g2 / a1);
+        let coef = [1.0 / a1, -a2 / a1, -a3 / a1];
+        let w2 = combine(coef, &z1, &w1, &w0);
+        let aw2 = combine(coef, &az, &aw1, &aw0);
+        let step = c2 * eta;
+        x = combine([1.0, step, 0.0], &x, &w2, &w2);
+        r = combine([1.0, -step, 0.0], &r, &aw2, &aw2);
+        rn = dot(&r, &r).sqrt();
+        if !rn.is_finite() {
+            break;
+        }
+        if rn < best_rn {
+            best_rn = rn;
+            best.clone_from(&x);
+        }
+        eta *= -s2;
+        (v0, v1, z1) = (v1, v2, z2);
+        (w0, w1, aw0, aw1) = (w1, w2, aw1, aw2);
+        (g0, g1, c0, c1, s0, s1) = (g1, g2, c1, c2, s1, s2);
+    }
+    (best, it, best_rn)
 }
 
 /// Rotation R minimising sum |R x_i - y_i|^2 for centred point sets: orthogonal polar factor
@@ -1490,9 +1566,9 @@ impl Problem {
             .collect()
     }
 
-    /// Solves (K + sigma I) lambda = b by preconditioned CG; stops on negative curvature or
-    /// a non-finite residual and returns the iterate of smallest residual (near buckling K is
-    /// indefinite and the residual can grow by orders of magnitude before p.Kp turns negative).
+    /// Solves (K + sigma I) lambda = b by preconditioned CG and returns the iterate of smallest residual. Where a
+    /// crushed element or buckling makes K indefinite, CG meets a direction of negative curvature (its residual can
+    /// grow by orders of magnitude before): MINRES then takes over, see [`minres`].
     fn adjoint(&self, x: &[[f64; 3]], b: &[[f64; 3]], sigma: f64, iters: usize) -> (Vec<[f64; 3]>, usize, f64) {
         // Fixed nodes: K is the identity there and the loss does not act on them.
         let b: Vec<[f64; 3]> = b
@@ -1551,6 +1627,7 @@ impl Problem {
         let mut rr = b2;
         let mut it = 0;
         let (mut best, mut best_rr) = (lam.clone(), rr);
+        let mut negative = false;
         while it < iters && rr > self.cg_tol * self.cg_tol * b2 {
             let mut kp = if exact { self.k_mul(x, &p) } else { self.k_mul_fd(x, &p) };
             axpy(&mut kp, sigma + self.visc, &p);
@@ -1566,6 +1643,7 @@ impl Problem {
                         save_rows(PathBuf::from(path), &p);
                     }
                 }
+                negative = true;
                 break;
             }
             let alpha = rz / pkp;
@@ -1591,10 +1669,35 @@ impl Problem {
             }
             it += 1;
         }
+        // Only when CG left the system unresolved: a free body has rotation modes of zero stiffness, whose curvature is
+        // negative by round-off late in a solve that is already accurate, and MINRES would amplify them.
+        if negative && best_rr > (GRADIENT_RES * GRADIENT_RES).max(self.cg_tol * self.cg_tol) * b2 {
+            let operator = |v: &[[f64; 3]]| {
+                let mut kv = if exact { self.k_mul(x, v) } else { self.k_mul_fd(x, v) };
+                axpy(&mut kv, sigma + self.visc, v);
+                project(&mut kv);
+                kv
+            };
+            let precondition = |v: &[[f64; 3]]| {
+                let mut z = self.precondition(v);
+                project(&mut z);
+                z
+            };
+            let mut r0 = b.to_vec();
+            project(&mut r0);
+            axpy(&mut r0, -1.0, &operator(&best));
+            let target = self.cg_tol * b2.sqrt();
+            let (d, n, res) = minres(operator, precondition, r0, target, iters - it);
+            it += n;
+            if res < best_rr.sqrt() {
+                axpy(&mut best, 1.0, &d);
+                best_rr = res * res;
+            }
+        }
         (best, it, (best_rr / b2).sqrt())
     }
 
-    /// lambda . dF/ds per tetrahedron (one reverse-mode pass of the regular elastic branch).
+    /// lambda . dF/ds per tetrahedron (one reverse-mode pass, each element in its own branch).
     fn vjp_growth(&self, x: &[[f64; 3]], s: &[f64], lam: &[[f64; 3]]) -> Vec<f64> {
         let dev = self.ad.device.clone();
         let xv = V3::from_rows(x, &dev);
@@ -1612,16 +1715,16 @@ impl Problem {
             &dev,
         );
         let mat = self.ad.params.material_at(self.sim.t);
-        let f = forces_regular(
+        let l = growth_adjoint(
             self.ad.precomputed(),
             &mat,
             &xv,
+            &lv,
             &st,
             &Thickness::PerTet(h),
             self.ad.core_growth().as_ref(),
             self.ad.radial_growth().as_ref(),
         );
-        let l = (f.x * lv.x).sum() + (f.y * lv.y).sum() + (f.z * lv.z).sum();
         let grads = l.backward();
         finite0(to_f64(st.grad(&grads).expect("gradient w.r.t. growth")))
     }
@@ -1677,16 +1780,16 @@ impl Problem {
         });
         let h = t1(&self.thick);
         let mat = self.ad.params.material_at(self.sim.t);
-        let f = forces_regular(
+        let l = growth_adjoint(
             self.ad.precomputed(),
             &mat,
             &xv,
+            &lv,
             &st,
             &Thickness::PerTet(h),
             core.as_ref(),
             ct.as_ref(),
         );
-        let l = (f.x * lv.x).sum() + (f.y * lv.y).sum() + (f.z * lv.z).sum();
         let grads = l.backward();
         let mut gc = if want_c {
             to_f64(
@@ -3976,5 +4079,43 @@ fn main() {
     }
     if let Some(path) = save_surface {
         vtk::write_surface(&path, &mesh, &x, &[]).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::minres;
+
+    /// Tridiagonal symmetric indefinite system of 60 unknowns (eigenvalues of both signs), diagonal preconditioner.
+    #[test]
+    fn minres_solves_an_indefinite_system() {
+        let n = 20;
+        let diag = |i: usize| if i % 7 == 3 { -1.5 } else { 2.0 + 0.1 * i as f64 };
+        let flat = |v: &[[f64; 3]]| v.iter().flatten().copied().collect::<Vec<f64>>();
+        let rows = |v: Vec<f64>| v.chunks(3).map(|c| [c[0], c[1], c[2]]).collect::<Vec<_>>();
+        let a = |v: &[[f64; 3]]| {
+            let v = flat(v);
+            rows(
+                (0..v.len())
+                    .map(|i| {
+                        let left = if i > 0 { v[i - 1] } else { 0.0 };
+                        diag(i) * v[i] - 0.7 * (left + v.get(i + 1).copied().unwrap_or(0.0))
+                    })
+                    .collect(),
+            )
+        };
+        let m = |v: &[[f64; 3]]| rows(flat(v).iter().enumerate().map(|(i, v)| v / diag(i).abs()).collect());
+        let b: Vec<[f64; 3]> = (0..n).map(|i| [1.0, (i as f64).sin(), 0.3 * i as f64]).collect();
+        let (x, it, res) = minres(a, m, b.clone(), 1e-10, 200);
+        let err = flat(&a(&x))
+            .iter()
+            .zip(flat(&b))
+            .map(|(p, q)| (p - q).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        assert!(
+            err < 1e-9 && res < 1e-10,
+            "{it} iterations, residual {res:.1e}, recomputed {err:.1e}"
+        );
     }
 }

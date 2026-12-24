@@ -47,3 +47,4 @@ required-features = ["wgpu", "autodiff"]
 [[example]]
 name = "adjoint_week"
 required-features = ["wgpu", "autodiff"]
+test = true # unit test of MINRES

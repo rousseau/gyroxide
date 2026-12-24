@@ -3,7 +3,7 @@
 use burn::tensor::{Device, FloatDType};
 use gyroxide_mesh::{generate::voxel_ball, topology::extract_boundary, TetMesh};
 use gyroxide_model::{GrowthMask, Preset};
-use gyroxide_sim::algebra::{floats, to_f64, M3, V3};
+use gyroxide_sim::algebra::{floats, to_f64, M3, T1, V3};
 use gyroxide_sim::elastic::{self, sym_eigen};
 use gyroxide_sim::trace::NoTrace;
 use gyroxide_sim::Simulation;
@@ -471,4 +471,168 @@ fn dirichlet_nodes_stay_fixed_and_decouple() {
         "max error {err:.3e}, max |fd| {:.3e}",
         max_abs(&fd)
     );
+}
+
+/// Ball squeezed along a tilted axis to the stretch `q`, with a random perturbation: elements in both branches of
+/// the law, some of them turned inside out.
+fn crushed_ball(sim: &Simulation, q: f64, noise: f64, r: &mut dyn FnMut() -> f64) -> Vec<[f64; 3]> {
+    let n = [0.36, 0.48, 0.8];
+    sim.x
+        .to_rows()
+        .iter()
+        .map(|p| {
+            let d = n[0] * p[0] + n[1] * p[1] + n[2] * p[2];
+            std::array::from_fn(|k| 1.1 * p[k] + (q - 1.1) * d * n[k] + noise * r())
+        })
+        .collect()
+}
+
+#[test]
+fn force_tangent_is_exact_in_every_branch() {
+    // The tangent must be that of the force the dynamics uses, crushed and inverted elements included. With the
+    // regular formula everywhere, the error was 5 to 200 times the product itself.
+    for (beta, k_inverted) in [(0.0, 0.0), (0.3, 2.0)] {
+        for (q, noise) in [(0.12, 0.004), (0.08, 0.002), (0.05, 0.002), (0.05, 0.02), (0.02, 0.01)] {
+            let mut params = params_no_contact();
+            params.material.vol_stab = beta;
+            params.material.k_inverted = k_inverted;
+            let sim = Simulation::new(voxel_ball(5, 1.0), params, device()).unwrap();
+            let (pre, mat) = (sim.precomputed(), &sim.params.material);
+            let mut r = rng(11);
+            let x = crushed_ball(&sim, q, noise, &mut r);
+            let nt = sim.mesh.n_tets();
+            let gt = floats(&(0..nt).map(|_| 0.05 + 0.05 * r()).collect::<Vec<_>>(), &device());
+            let th = elastic::Thickness::Uniform(0.05);
+            let v: Vec<[f64; 3]> = x.iter().map(|_| [r(), r(), r()]).collect();
+            let w: Vec<[f64; 3]> = x.iter().map(|_| [r(), r(), r()]).collect();
+            let rows = |y: &[[f64; 3]]| V3::from_rows(y, &device());
+            let xs: [V3; 4] = std::array::from_fn(|k| rows(&x).select(&pre.tet_nodes[k]));
+            let irregular = elastic::n_irregular_split(pre, mat, &xs, &gt, &th, None, None);
+            let out = elastic::forces_with(pre, mat, &rows(&x), &gt, &th, true);
+            let inverted = to_f64(out.energy.unwrap().1)[0];
+
+            // Round-off of the force where l1 is close to -l2 dominates below 1e-6.
+            let e = 1e-6;
+            let f = |s: f64| {
+                let y: Vec<[f64; 3]> = x
+                    .iter()
+                    .zip(&v)
+                    .map(|(a, b)| [0, 1, 2].map(|d| a[d] + s * b[d]))
+                    .collect();
+                elastic::forces_with(pre, mat, &rows(&y), &gt, &th, false)
+                    .force
+                    .to_rows()
+            };
+            let fd: Vec<[f64; 3]> = f(e)
+                .iter()
+                .zip(&f(-e))
+                .map(|(a, b)| [0, 1, 2].map(|d| (a[d] - b[d]) / (2.0 * e)))
+                .collect();
+            let tangent =
+                |v: &[[f64; 3]]| elastic::force_tangent(pre, mat, &rows(&x), &rows(v), &gt, &th, None, None).to_rows();
+            let (kv, kw) = (tangent(&v), tangent(&w));
+            let err = kv
+                .iter()
+                .zip(&fd)
+                .flat_map(|(a, b)| (0..3).map(move |d| (a[d] - b[d]).abs()))
+                .fold(0.0f64, f64::max)
+                / max_abs(&fd);
+            let dot = |a: &[[f64; 3]], b: &[[f64; 3]]| -> f64 {
+                a.iter()
+                    .zip(b)
+                    .map(|(p, q)| p[0] * q[0] + p[1] * q[1] + p[2] * q[2])
+                    .sum()
+            };
+            let (wkv, vkw) = (dot(&w, &kv), dot(&v, &kw));
+            let scale = (dot(&w, &w) * dot(&kv, &kv)).sqrt();
+            println!(
+                "beta {beta} q {q} noise {noise}: {irregular} irregular, {inverted} inverted of {nt}; error {err:.2e}, asymmetry {:.2e}",
+                (wkv - vkw).abs() / scale
+            );
+            assert!(irregular > 0, "q {q}: every element is regular, the test shows nothing");
+            assert!(
+                err < 1e-5,
+                "beta {beta}, q {q}, noise {noise}: relative error {err:.2e}"
+            );
+            assert!((wkv - vkw).abs() < 1e-10 * scale, "q {q}: K is not symmetric");
+        }
+    }
+}
+
+#[test]
+fn growth_adjoint_matches_finite_differences_in_every_branch() {
+    // d(lam . F)/d(growth, core, radial) for a crushed ball, against central differences of the force of the dynamics.
+    for (beta, q, noise) in [(0.0, 0.7, 0.004), (0.0, 0.08, 0.002), (0.3, 0.02, 0.005)] {
+        let mut params = params_no_contact();
+        params.material.vol_stab = beta;
+        params.material.k_inverted = 2.0;
+        let sim = Simulation::new(voxel_ball(5, 1.0), params.clone(), device()).unwrap();
+        let ad_device = device().autodiff();
+        let ad = Simulation::new(sim.mesh.clone(), params, ad_device.clone()).unwrap();
+        let mat = &sim.params.material;
+        let mut r = rng(5);
+        let x = crushed_ball(&sim, q, noise, &mut r);
+        let lam: Vec<[f64; 3]> = x.iter().map(|_| [r(), r(), r()]).collect();
+        let nt = sim.mesh.n_tets();
+        let mut rand = |mean: f64, amp: f64| (0..nt).map(|_| mean + amp * r()).collect::<Vec<f64>>();
+        // Growth, trace of the core growth, thickening; and one direction for each.
+        let base = [rand(0.1, 0.05), rand(1.05, 0.02), rand(-0.1, 0.05)];
+        let dir = [rand(0.0, 1.0), rand(0.0, 1.0), rand(0.0, 1.0)];
+        let core = |t: &T1| {
+            let zero = t.zeros_like();
+            let e = |r: usize, c: usize| if r == c { t.clone() } else { zero.clone() };
+            M3 {
+                m: std::array::from_fn(|r| std::array::from_fn(|c| e(r, c))),
+            }
+        };
+        let th = |d: &Device| elastic::Thickness::PerTet(floats(&vec![0.3; nt], d));
+
+        let t: [T1; 3] = std::array::from_fn(|k| floats(&base[k], &ad_device).require_grad());
+        let work = elastic::growth_adjoint(
+            ad.precomputed(),
+            mat,
+            &V3::from_rows(&x, &ad_device),
+            &V3::from_rows(&lam, &ad_device),
+            &t[0],
+            &th(&ad_device),
+            Some(&core(&t[1])),
+            Some(&t[2]),
+        );
+        let grads = work.backward();
+        for k in 0..3 {
+            let g = to_f64(t[k].grad(&grads).expect("gradient"));
+            let adjoint: f64 = g.iter().zip(&dir[k]).map(|(a, b)| a * b).sum();
+            let e = 1e-4;
+            let value = |s: f64| -> f64 {
+                let p: [T1; 3] = std::array::from_fn(|i| {
+                    let step = if i == k { s } else { 0.0 };
+                    let v: Vec<f64> = base[i].iter().zip(&dir[i]).map(|(a, b)| a + step * b).collect();
+                    floats(&v, &device())
+                });
+                let f = elastic::forces_full(
+                    sim.precomputed(),
+                    mat,
+                    &V3::from_rows(&x, &device()),
+                    &p[0],
+                    None,
+                    Some(&core(&p[1])),
+                    Some(&p[2]),
+                    &th(&device()),
+                    false,
+                )
+                .force
+                .to_rows();
+                f.iter()
+                    .zip(&lam)
+                    .map(|(a, b)| a[0] * b[0] + a[1] * b[1] + a[2] * b[2])
+                    .sum()
+            };
+            let fd = (value(e) - value(-e)) / (2.0 * e);
+            // Error relative to the size of the terms of the sum, which may cancel.
+            let scale = g.iter().zip(&dir[k]).map(|(a, b)| (a * b).powi(2)).sum::<f64>().sqrt();
+            let err = (adjoint - fd).abs() / scale;
+            println!("beta {beta} q {q} input {k}: adjoint {adjoint:.8e}, finite difference {fd:.8e}, error {err:.1e}");
+            assert!(err < 1e-5, "beta {beta}, q {q}, input {k}: {adjoint} against {fd}");
+        }
+    }
 }
