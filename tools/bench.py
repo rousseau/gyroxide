@@ -743,11 +743,12 @@ def mesure_simulation(m, travail, passe=1):
                       f"{at['gi']:.3f}\t{sm['gi']:.3f}\t{sm['gi'] / at['gi']:.3f}\t"
                       f"{at['profondeur_p95_mm']:.3f}\t{sm['profondeur_p95_mm']:.3f}\t"
                       f"{sm['profondeur_p95_mm'] / at['profondeur_p95_mm']:.3f}")
-    (d / "simulation.tsv").write_text("\n".join(lignes) + "\n")
-    (d / f"{prefixe(m)}_p{passe}.tsv").write_text("\n".join(lignes) + "\n")
-    if m.get("_variante") or m.get("_resolution") is not None:
-        (d / f"{prefixe(m)}.tsv").write_text("\n".join(lignes) + "\n")  # dernière passe de la variante
-    print(f"measure : simulation contre l'atlas, {len(lignes) - 1} âges, {d / 'simulation.tsv'}")
+    # fichiers propres au run (préfixe de la loi : variante, résolution, k_inverted, pas, mu) : simulation.tsv n'est écrit que
+    # pour la loi du jeu, jamais par une variante (deux calculs du même jeu le réécrivaient l'un après l'autre)
+    tsv = d / f"{prefixe(m)}_p{passe}.tsv"
+    tsv.write_text("\n".join(lignes) + "\n")
+    (d / f"{prefixe(m)}.tsv").write_text("\n".join(lignes) + "\n")  # dernière passe
+    print(f"measure : simulation run-{label_passe(m, passe)} contre l'atlas, {len(lignes) - 1} âges, {tsv}")
     return 0
 
 
@@ -824,10 +825,15 @@ def mesure_plissement(m, travail, passe=1):
             v, f = pl.lire_gii(p)
             lignes.append(pl.ligne(jeu, a, round(t, 4), "simulation", variante, str(p.relative_to(d)),
                                    pl.mesures(v, f, blanche=blanche_de(p, pl), surfx=exe, remesh=gx)))
-    gardees = [r for r in anciennes if r["source"] == "simulation" and r["variante"] != variante]
-    tout = pl.completer_a0([r for r in lignes if r["source"] == "atlas"]) + pl.completer_a0(gardees)
-    tout += pl.completer_a0([r for r in lignes if r["source"] == "simulation"])
-    pl.ecrire(out, tout)
+    # relu sous verrou juste avant l'écriture : un autre calcul du même jeu a pu y ajouter ses lignes entre-temps
+    import fcntl
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with open(out.with_name(out.name + ".lock"), "w") as verrou:
+        fcntl.flock(verrou, fcntl.LOCK_EX)
+        gardees = [r for r in pl.lire(out) if r["source"] == "simulation" and r["variante"] != variante]
+        tout = pl.completer_a0([r for r in lignes if r["source"] == "atlas"]) + pl.completer_a0(gardees)
+        tout += pl.completer_a0([r for r in lignes if r["source"] == "simulation"])
+        pl.ecrire(out, tout)
     print(f"measure : plissement, {len(tout)} lignes ({len(lignes)} de ce passage), {out}")
     return 0
 
@@ -874,6 +880,7 @@ def mesure_contre_dhcp(m, travail, d, scorecard):
         return 1
     sub, cote = participant(m), m.get("surfaces", {}).get("cote", "L")
     anat = dossier_jeu(m, travail) / "bids" / "derivatives" / "surfx-surfaces" / f"sub-{sub}"
+    print("measure : surfaces surfx de l'atlas du jeu contre l'atlas dHCP (pas la simulation : mêmes valeurs à chaque passe)")
     rc = 0
     for a in [a for a in m["temps"]["ages"] if a in scorecard.WEEKS]:
         p = anat / f"ses-{a}" / "anat" / f"sub-{sub}_ses-{a}_hemi-{cote}_pial.surf.gii"

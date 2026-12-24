@@ -411,6 +411,42 @@ class Sorties(unittest.TestCase):
             self.assertEqual(champs["gi.ratio"], "0.965")
             self.assertEqual(champs["fold_depth_mm.ratio"], "")
 
+    def test_mesure_simulation_fichiers_du_run(self):
+        """Deux calages du même jeu (cortex ×3 et ×30) : chacun mesure son run et écrit ses fichiers ; simulation.tsv (loi du
+        jeu) n'est écrit par aucun des deux (24 décembre : réécrit par le dernier calcul arrivé)."""
+        base = bench.lire(ROOT / "benchmarks/crl.toml")
+        vus = []
+
+        def intrinseques(p):
+            vus.append(Path(p))
+            return {"aire_mm2": 2.0 if "run-" in str(p) else 1.0, "gi": 1.0, "profondeur_p95_mm": 1.0}
+
+        orig = bench.intrinseques, bench.pial_atlas
+        bench.intrinseques, bench.pial_atlas = intrinseques, lambda m, t, a: Path(f"atlas_{a}.gii")
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                for mu in (3.0, 30.0):
+                    m = copy.deepcopy(base)
+                    m["_variante"], m["_resolution"], m["_mu"] = {"nom": "h052", "facteur_h": 0.52}, 0.35, mu
+                    run = bench.run_dir(m, d, 2)
+                    run.mkdir(parents=True)
+                    ts = [bench.temps_normalise(m, a) for a in m["temps"]["ages"]]
+                    (run / "sequence.tsv").write_text("time\tfile\n" + "".join(f"{t}\ts{i}.gii\n" for i, t in enumerate(ts)))
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        bench.mesure_simulation(m, d, 2)
+                    self.assertEqual(run.name, f"run-completh052r035m{mu:g}p2")
+                    self.assertTrue(all(p.parent == run for p in vus if "run-" in str(p)))
+                    vus.clear()
+                j = Path(d) / "crl"
+                for mu in ("m3", "m30"):
+                    lignes = (j / f"simulation-h052-r035-{mu}_p2.tsv").read_text().splitlines()
+                    self.assertEqual(len(lignes), len(base["temps"]["ages"]) + 1)
+                    self.assertEqual(lignes[1].split("\t")[5], "2.000")
+                    self.assertTrue((j / f"simulation-h052-r035-{mu}.tsv").is_file())
+                self.assertFalse((j / "simulation.tsv").exists())
+        finally:
+            bench.intrinseques, bench.pial_atlas = orig
+
     def test_simulation_par_lance(self):
         m = bench.lire(ROOT / "benchmarks/dhcp.toml")
         m["simulation"] = {"commande": "gyroxide run x.toml"}
