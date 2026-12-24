@@ -125,3 +125,11 @@ orientées vers l'extérieur, de genre 0, sans auto-intersection, la blanche str
 piale. La tétraédrisation de ces surfaces est faite ici, dans gyroxide. En retour, gyroxide
 renvoie sa surface simulée (surface triangulaire, pas de maillage volumique), que surfoxide mesure
 avec le même code que les surfaces réelles.
+
+## Licence
+
+Le code de gyroxide est sous licence MIT (voir `LICENSE`).
+
+Exception : `reference/tallinen/` contient une copie instrumentée du code C de Tallinen et al. (Nature Physics 2016),
+utilisée seulement pour produire les traces de référence. Elle n'est ni compilée ni liée dans gyroxide, et la licence MIT
+ne la couvre pas : les droits restent à ses auteurs.
