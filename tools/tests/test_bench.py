@@ -400,6 +400,31 @@ class Sorties(unittest.TestCase):
             self.assertEqual(champs["gi.ratio"], "0.965")
             self.assertEqual(champs["fold_depth_mm.ratio"], "")
 
+    def test_envoi_sans_images(self):
+        """`report --envoi` ne copie ni la source ni les T2w dans le bucket de travail ; le reste part."""
+        import fnmatch
+        from unittest import mock
+        m = bench.lire(ROOT / "benchmarks/dhcp.toml")
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(bench.subprocess, "run") as run, \
+                contextlib.redirect_stdout(io.StringIO()):
+            (Path(d) / "dhcp").mkdir()
+            bench.report(m, d, envoi=True)
+            args = run.call_args[0][0]
+        self.assertEqual(args[:2], ["rclone", "copy"])
+        self.assertEqual(args[3], "garage:dev-oxide/bench/dhcp")
+        exclus = [args[i + 1] for i, x in enumerate(args) if x == "--exclude"]
+        self.assertEqual(exclus, bench.HORS_ENVOI)
+
+        def part(chemin):  # règle de rclone : un motif sans « / » vaut pour le nom du fichier, à toute profondeur
+            return not any(fnmatch.fnmatch(chemin if "/" in e else chemin.rsplit("/", 1)[-1], e.replace("/**", "/*"))
+                           for e in exclus)
+        self.assertFalse(part("bids/sub-dhcp/ses-30/anat/sub-dhcp_ses-30_T2w.nii.gz"))
+        self.assertFalse(part("source/t2w/week30.nii.gz"))
+        for garde in ("bids/derivatives/medx-bounti/sub-dhcp/ses-30/anat/sub-dhcp_ses-30_desc-bounti_dseg.nii.gz",
+                      "bids/derivatives/gyroxide/sub-dhcp/ses-21/anat/run-complet/status.json",
+                      "rapport.tsv", "qc/qc.tsv", "simulation_p1.tsv"):
+            self.assertTrue(part(garde), garde)
+
     def test_simulation_par_lance(self):
         m = bench.lire(ROOT / "benchmarks/dhcp.toml")
         m["simulation"] = {"commande": "gyroxide run x.toml"}
