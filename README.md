@@ -95,7 +95,8 @@ sinon la racine elle-même (même règle que medoxide et surfoxide) :
   `n_contacts` = paires en contact (point dans la peau de répulsion d'un triangle) ;
 - `status.json` : `{"state": "running" | "done" | "failed", "step", "total_steps", "started",
   "updated", "message"}` (dates ISO 8601 UTC), réécrit de façon atomique à chaque diagnostic ;
-  `failed` avec le message en cas d'erreur ou d'état non fini (NaN) ;
+  `failed` avec le message en cas d'erreur, d'état non fini (NaN), de panique ou d'arrêt par un signal
+  (TERM, INT, HUP ; un KILL laisse `running`) ;
 - `sub-X[_ses-Y]_hemi-L_desc-sim_step-<pas sur 7 chiffres>_pial.surf.gii` ;
 - `sub-X[_ses-Y]_hemi-L_desc-sim_step-<pas sur 7 chiffres>_white.surf.gii` (E144) : surface blanche simulée,
   interface entre la couche corticale et le noyau (ligne de niveau d = H de la distance à la surface initiale, celle où
