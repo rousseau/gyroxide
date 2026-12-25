@@ -154,6 +154,7 @@ def choisir_participant(m, pid=None):
         sys.exit(f"participant {pid} absent de {d['participants']} ({len(ids)} participants)")
     seances = lire_tsv(d["seances"].format(participant=pid))
     m["_participant"] = pid
+    m["_participant_infos"] = next(r for r in lire_tsv(d["participants"]) if r["participant_id"].removeprefix("sub-") == pid)
     col = d.get("age_colonne", "gestational_age")
     m["_seances"] = {int(round(float(r[col]))): r["session_id"].removeprefix("ses-") for r in seances}
     if len(m["_seances"]) != len(seances):
@@ -432,6 +433,8 @@ def config_simulation(m, travail, refaire=False):
     """Écrit <travail>/<jeu>/simulation.toml : tallinen2016 (`gyroxide preset`), loi [schedule] remplacée par la loi tabulée
     du jeu ; rend son chemin. Une loi déjà écrite (éventuellement recalée par `caler`) est gardée, sauf `refaire`."""
     p = dossier_jeu(m, travail) / "simulation.toml"
+    if m.get("simulation", {}).get("temps") == "loi_atlas":
+        return config_loi_atlas(m, travail)  # réécrite à chaque fois : elle ne dépend que de la loi calée de l'atlas
     if p.is_file() and not refaire:
         return p
     ts, ex, hs = loi_aire_atlas(m, travail)
@@ -446,10 +449,112 @@ def config_simulation(m, travail, refaire=False):
     return p
 
 
+def variante_h(texte):
+    """--variante h<f> ou h<f0>-<f1> -> {nom, facteur_h[, facteur_h_fin]} (nom : h175a10 pour h1.75-1.0)."""
+    v = re.fullmatch(r"h([0-9]+(?:\.[0-9]+)?)(?:-([0-9]+(?:\.[0-9]+)?))?", texte)
+    if not v:
+        raise ManifesteInvalide(f"--variante {texte} : attendu h<f> ou h<f0>-<f1>, ex. h1.5 ou h1.5-1.0")
+    out = {"nom": texte.replace(".", "").replace("-", "a"), "facteur_h": float(v[1])}
+    if v[2]:
+        out["facteur_h_fin"] = float(v[2])
+    return out
+
+
+def source_loi_atlas(m, variante=None):
+    """Simulation d'un sujet avec la loi calée d'un atlas (`simulation.temps = "loi_atlas"`, cohorte E146) : manifeste de
+    l'atlas du groupe du sujet (colonne `jeu` de participants.tsv), variante d'épaisseur (défaut du manifeste) et résolution.
+    Rend (manifeste de l'atlas préparé, dossier de travail de l'atlas)."""
+    sim = m["simulation"]
+    groupe = m.get("_participant_infos", {}).get("jeu")
+    if groupe not in sim.get("loi_atlas", {}):
+        raise ManifesteInvalide(f"[simulation.loi_atlas] : pas d'atlas pour le groupe {groupe!r} du participant")
+    src = sim["loi_atlas"][groupe]
+    ma = lire(ROOT / src["manifeste"])
+    ma["_variante"] = variante_h(variante or src["variante"])
+    ma["_resolution"] = src.get("resolution", m.get("_resolution"))
+    travail = Path(os.environ.get("OXIDE_BENCH_ATLAS")
+                   or os.path.expandvars(os.path.expanduser(sim.get("travail_atlas", "~/scratch/oxide-bench-jeux"))))
+    return ma, travail
+
+
+def maxd_surface(p):
+    """Longueur de normalisation de gyroxide (BrainGrowth « whole » : plus grand écart au centre de gravité sur un axe)
+    d'une surface, en mm : celle du maillage tiré de la même segmentation, à un pour cent près."""
+    import nibabel as nib
+    v = nib.load(str(p)).darrays[0].data.astype(float)
+    c = v.mean(axis=0)
+    return float(max(abs(v.max(axis=0) - c).max(), abs(v.min(axis=0) - c).max()))
+
+
+def loi_sujet(ts, ex, hs, sem_atlas, sem_sujet, echelle_h=1.0):
+    """Loi d'un sujet suivi de sem_sujet[0] à sem_sujet[-1] semaines tirée de la loi (ts, ex, hs) d'un atlas dont les nœuds
+    sont aux semaines sem_atlas : nœuds de l'atlas entre les deux âges, plus les deux bouts ; t renormalisé sur le sujet ;
+    étirement relatif au départ du sujet, (1 + a') = (1 + a(s)) / (1 + a(s0)) ; H de l'atlas multipliée par echelle_h (rapport
+    des longueurs de normalisation de l'atlas et du sujet au départ). Au-delà du dernier nœud de l'atlas : (1 + a)
+    prolongé linéairement (pente de la dernière semaine), H constante, une semaine par nœud. Rend (t, a, h, semaines,
+    semaines extrapolées)."""
+    import numpy as np
+    sa, et, hh = np.asarray(sem_atlas, float), 1.0 + np.asarray(ex, float), np.asarray(hs, float)
+    s0, s1 = float(sem_sujet[0]), float(sem_sujet[-1])
+    if s0 < sa[0] - 1e-9:
+        raise ValueError(f"début du sujet ({s0:.2f} sem.) avant le premier âge de l'atlas ({sa[0]:g})")
+    pente = (et[-1] - et[-2]) / (sa[-1] - sa[-2])
+
+    def e(s):
+        return float(np.interp(s, sa, et)) if s <= sa[-1] else float(et[-1] + pente * (s - sa[-1]))
+
+    def h(s):
+        return float(np.interp(s, sa, hh))  # constante au-delà du dernier nœud
+
+    noeuds = [s0] + [float(x) for x in sa if s0 < x < s1]
+    if s1 > sa[-1]:
+        noeuds += [float(x) for x in np.arange(np.floor(sa[-1]) + 1, s1, 1.0) if x > noeuds[-1] and x < s1]
+    noeuds.append(s1)
+    e0 = e(s0)
+    t = [round((s - s0) / (s1 - s0), 6) for s in noeuds]
+    a = [round(e(s) / e0 - 1.0, 6) for s in noeuds]
+    hs2 = [round(h(s) * echelle_h, 6) for s in noeuds]
+    return t, a, hs2, [round(s, 4) for s in noeuds], max(0.0, s1 - sa[-1])
+
+
+def config_loi_atlas(m, travail):
+    """<travail>/<jeu>/simulation.toml d'un sujet (`simulation.temps = "loi_atlas"`) : la loi calée de l'atlas de son groupe
+    (variante et résolution du manifeste, témoin de calage exigé), coupée à l'intervalle du sujet (loi_sujet), H mise à
+    l'échelle du sujet ; le reste (matériau, dynamique) est celui de l'atlas. Âges du sujet en jours (unité JG) ou en SG."""
+    ma, wa = source_loi_atlas(m, m.get("_loi_variante"))
+    ok = fichier_cale(ma, wa)
+    loi = dossier_jeu(ma, wa) / f"{prefixe(ma)}.toml"
+    if not ok.is_file() or not loi.is_file():
+        raise ManifesteInvalide(f"loi de l'atlas non calée : {loi} (témoin {ok.name} absent)")
+    ts, ex, hs = lire_loi(loi)
+    ta = ma["temps"]
+    sem_atlas = [ta.get("debut", ta["ages"][0]) + t * (ta.get("fin", ta["ages"][-1]) - ta.get("debut", ta["ages"][0]))
+                 for t in ts]
+    div = 7.0 if m["temps"]["unite"] == "JG" else 1.0
+    sem = [a / div for a in m["temps"]["ages"]]
+    l_atlas = maxd_surface(pial_atlas(ma, wa, ta["ages"][0]))
+    l_sujet = maxd_surface(pial_atlas(m, travail, m["temps"]["ages"][0]))
+    t, a, h, g, extra = loi_sujet(ts, ex, hs, sem_atlas, sem, l_atlas / l_sujet)
+    texte = loi.read_text()
+    debut, fin = texte.index("[schedule]"), texte.find("\n[", texte.index("[schedule]") + 1)
+    fin = len(texte) if fin < 0 else fin
+    bloc = ("[schedule]\nlaw = \"tabulated\"\n"
+            f"# loi de {loi} ({ok.name}), coupée à {sem[0]:.2f}-{sem[-1]:.2f} sem., H x {l_atlas / l_sujet:.4f} "
+            f"(normalisation atlas {l_atlas:.2f} mm, sujet {l_sujet:.2f} mm)"
+            + (f" ; {extra:.2f} sem. au-delà de l'atlas : (1 + a) prolongé linéairement, H constante" if extra else "")
+            + f"\nt = {t}\na = {a}\nh = {h}\nga_weeks = {g}\n")
+    p = dossier_jeu(m, travail) / "simulation.toml"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(texte[:debut] + bloc + texte[fin:])
+    return p
+
+
 def label_passe(m, passe):
     """Label du run de la passe de calage `passe` (1 : le label du manifeste ; n > 1 : <label>p<n>) ; variante (`--variante`) :
     <label><nom de la variante>."""
     lab = m["simulation"]["label"]
+    if m["simulation"].get("temps") == "loi_atlas" and m.get("_participant_infos"):
+        lab = lab + source_loi_atlas(m, m.get("_loi_variante"))[0]["_variante"]["nom"]  # e146h175a10
     if m.get("_variante"):
         lab = lab + m["_variante"]["nom"]
     if m.get("_resolution") is not None:
@@ -569,7 +674,7 @@ def config_loi(m, travail):
     if m.get("_resolution") is not None:
         mk = {k: v for k, v in m.items() if k not in ("_kinv", "_pas", "_mu")}
         p = dossier_jeu(m, travail) / f"{prefixe(mk)}.toml"
-        if not p.is_file():
+        if not p.is_file() or m.get("simulation", {}).get("temps") == "loi_atlas":
             shutil.copy(base, p)
         base = p
     if kinv is None and pas is None and mu is None:
@@ -1025,6 +1130,8 @@ def main(argv=None):
     ap.add_argument("--passe", type=int, default=1, help="passe de calage (executer, measure, caler ; run-<label>p<n>)")
     ap.add_argument("--mu", type=float, help="essai du rapport de raideur cortex / cœur (23 décembre) : [material] mu_gray "
                     "multiplié par ce facteur dans la loi courante ; fichiers <préfixe>-m<f>, run <label>m<f>")
+    ap.add_argument("--loi-variante", help="simulation.temps = loi_atlas (E146) : variante d'épaisseur de la loi calée de l'atlas "
+                    "(défaut : celle du manifeste, par groupe)")
     ap.add_argument("--temoin", action="store_true", help="affiche le témoin de calage (cale…ok) de chaque manifeste et s'arrête")
     ap.add_argument("--sans-planche", action="store_true", help="qc : sans la planche visuelle (qc/planche.png)")
     ap.add_argument("--nom", action="store_true", help="affiche le nom du jeu de chaque manifeste et s'arrête")
@@ -1045,13 +1152,12 @@ def main(argv=None):
             if args.trace_every:
                 m["_trace"] = args.trace_every
         if args.variante:
-            v = re.fullmatch(r"h([0-9]+(?:\.[0-9]+)?)(?:-([0-9]+(?:\.[0-9]+)?))?", args.variante)
-            if not v:
-                raise ManifesteInvalide(f"--variante {args.variante} : attendu h<f> ou h<f0>-<f1>, ex. h1.5 ou h1.5-1.0")
             for m in ms:
-                m["_variante"] = {"nom": args.variante.replace(".", "").replace("-", "a"), "facteur_h": float(v[1])}
-                if v[2]:
-                    m["_variante"]["facteur_h_fin"] = float(v[2])
+                m["_variante"] = variante_h(args.variante)
+        if args.loi_variante:
+            variante_h(args.loi_variante)  # vérifiée ici
+            for m in ms:
+                m["_loi_variante"] = args.loi_variante
     except ManifesteInvalide as e:
         print(f"manifeste invalide : {e}", file=sys.stderr)
         return 2

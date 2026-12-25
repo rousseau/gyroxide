@@ -56,5 +56,26 @@ controle = "controle/sub-{participant}/ses-{session}/anat/sub-{participant}_ses-
 [maillage]
 # départ : la première séance du sujet (défaut)
 
+[simulation]
+# E146 : chaque sujet simulé de sa première à sa dernière séance avec la loi calée de l'atlas de son groupe (pas de calage par
+# sujet) : nœuds de l'atlas coupés à l'intervalle du sujet, étirement relatif au départ, H à l'échelle du sujet ; au-delà du
+# dernier âge de l'atlas (dHCP néonatal après 36 SG), étirement prolongé linéairement, H constante (tools/bench.py,
+# loi_sujet). Profil d'épaisseur du benchmark (choix de François, 25 décembre 2026) ; `--loi-variante` pour un autre.
+# Lancement : tools/e146_sim.sh <sujet> [variante].
+temps = "loi_atlas"
+label = "e146"
+travail_atlas = "~/scratch/oxide-bench-jeux"
+commande = "{gyroxide} run --bids {bids} --participant {participant} --session {age0} --label e146 --hemi {cote} --mesh-desc clean --config {config} --uniform-growth --no-midplane"
+
+[simulation.loi_atlas.crl2025]
+manifeste = "benchmarks/crl.toml"
+variante = "h1.75-1.0"
+resolution = 0.35
+
+[simulation.loi_atlas.dhcp]
+manifeste = "benchmarks/dhcp-volumetrique.toml"
+variante = "h2.0-1.25"
+resolution = 0.35
+
 [mesure]
-# mesures/plissement.tsv (E143, épaisseur E144) et controle.tsv ; pas de simulation dans ce lot (E146)
+# mesures/plissement.tsv (E143, épaisseur E144) et controle.tsv ; simulation (E146) : mesurée contre chaque séance du sujet

@@ -499,6 +499,44 @@ class Sorties(unittest.TestCase):
         finally:
             bench.intrinseques, bench.pial_atlas = orig
 
+    def test_loi_sujet(self):
+        """E146 : loi d'un sujet tirée de la loi d'un atlas (SG 21 à 25) : nœuds coupés, étirement relatif au départ, H à
+        l'échelle, et au-delà du dernier âge de l'atlas étirement prolongé linéairement, H constante."""
+        ts, ex = [0.0, 0.25, 0.5, 0.75, 1.0], [0.0, 0.1, 0.2, 0.3, 0.5]
+        hs = [0.08, 0.07, 0.06, 0.05, 0.04]
+        t, a, h, g, extra = bench.loi_sujet(ts, ex, hs, [21, 22, 23, 24, 25], [22.5, 24.0], echelle_h=0.5)
+        self.assertEqual(g, [22.5, 23.0, 24.0])
+        self.assertEqual(t, [0.0, round(0.5 / 1.5, 6), 1.0])
+        self.assertEqual(a[0], 0.0)
+        self.assertAlmostEqual(a[-1], 1.3 / 1.15 - 1, places=6)
+        self.assertAlmostEqual(h[0], 0.5 * 0.065, places=6)
+        self.assertEqual(extra, 0.0)
+        t, a, h, g, extra = bench.loi_sujet(ts, ex, hs, [21, 22, 23, 24, 25], [24.0, 27.5])
+        self.assertEqual(g, [24.0, 25.0, 26.0, 27.0, 27.5])
+        self.assertAlmostEqual(extra, 2.5)
+        self.assertAlmostEqual(a[-1], (1.5 + 0.2 * 2.5) / 1.3 - 1, places=6)  # pente de la dernière semaine : 0,2
+        self.assertEqual(h[-3:], [0.04, 0.04, 0.04])
+        with self.assertRaises(ValueError):
+            bench.loi_sujet(ts, ex, hs, [21, 22, 23, 24, 25], [20.0, 23.0])
+
+    def test_cohorte_loi_atlas(self):
+        """Manifeste de la cohorte : loi d'atlas par groupe (profil du benchmark), label du run avec la variante."""
+        m = bench.lire(ROOT / "benchmarks/cohorte-e140.toml")
+        self.assertEqual(m["simulation"]["temps"], "loi_atlas")
+        la = m["simulation"]["loi_atlas"]
+        self.assertEqual((la["crl2025"]["variante"], la["dhcp"]["variante"]), ("h1.75-1.0", "h2.0-1.25"))
+        for g in ("crl2025", "dhcp"):
+            m["_participant_infos"], m["_resolution"] = {"jeu": g}, 0.35
+            ma, _ = bench.source_loi_atlas(m)
+            self.assertEqual(ma["_resolution"], 0.35)
+            self.assertTrue((ROOT / la[g]["manifeste"]).is_file())
+        self.assertEqual(bench.label_passe(m, 1), "e146h20a125r035")
+        m["_loi_variante"] = "h1.5"
+        self.assertEqual(bench.label_passe(m, 1), "e146h15r035")
+        m["_participant_infos"] = {"jeu": "autre"}
+        with self.assertRaises(bench.ManifesteInvalide):
+            bench.source_loi_atlas(m)
+
     def test_simulation_par_lance(self):
         m = bench.lire(ROOT / "benchmarks/dhcp.toml")
         m["simulation"] = {"commande": "gyroxide run x.toml"}
