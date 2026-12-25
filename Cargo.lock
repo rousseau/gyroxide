@@ -3284,6 +3284,7 @@ dependencies = [
  "gyroxide-model",
  "gyroxide-sim",
  "gyroxide-validate",
+ "libc",
  "serde_json",
  "surfoxide-core",
  "surfoxide-io",

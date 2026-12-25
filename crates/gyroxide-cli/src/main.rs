@@ -13,7 +13,7 @@ use gyroxide_mesh::{generate, netgen, normalize, vtk, vtu, TetMesh};
 use gyroxide_model::{GrowthMask, MeshNormalization, Params, Preset};
 use gyroxide_sim::{Simulation, Snapshot, TraceSink};
 use gyroxide_validate::{compare_dirs, list_steps, NpyTraceWriter, TraceLayout, TraceMeta};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 use surface::SurfaceOut;
 use white::WhiteOut;
@@ -691,6 +691,9 @@ fn run(mut args: RunArgs) -> Result<()> {
         None => None,
     };
     let status = bids.as_ref().map(|b| (b.status_path.clone(), b.status.clone()));
+    if let Some((path, _)) = &status {
+        watch_interruptions(path.clone());
+    }
     let result = dispatch(args, params, mesh, mesh_name, transform, bids);
     if let (Err(e), Some((path, mut st))) = (&result, status) {
         // status.json: failed, with the message (the last step reached is kept when known).
@@ -704,6 +707,99 @@ fn run(mut args: RunArgs) -> Result<()> {
         gyroxide_io::ecrire_status(&path, &st)?;
     }
     result
+}
+
+/// Steps to run before the next stop of the main loop: up to `stop` (last step of `--steps`) and to the next
+/// multiple of `checkpoint_every` (0: no checkpoint). `None`: no limit, the run goes to `t_end`.
+fn next_chunk(step: usize, stop: Option<usize>, checkpoint_every: usize) -> Option<usize> {
+    let to_stop = stop.map(|s| s.saturating_sub(step));
+    if checkpoint_every == 0 {
+        return to_stop;
+    }
+    let to_checkpoint = checkpoint_every - step % checkpoint_every;
+    Some(to_stop.map_or(to_checkpoint, |n| n.min(to_checkpoint)))
+}
+
+/// status.json of an interrupted run: `failed` with `message`, the last step reached is kept. Does nothing
+/// unless the file says `running` (a finished run stays `done`).
+fn mark_interrupted(path: &Path, message: &str) {
+    let Ok(mut st) = gyroxide_io::lire_status(path) else {
+        return;
+    };
+    if st.state != State::Running {
+        return;
+    }
+    st.state = State::Failed;
+    st.updated = Some(gyroxide_io::now_iso8601());
+    st.message = Some(message.to_owned());
+    let _ = gyroxide_io::ecrire_status(path, &st);
+}
+
+/// A panic or a termination signal (TERM, INT, HUP: `suivi --arrete`, Ctrl-C, closed terminal) must not leave
+/// status.json at `running`: readers (guioxide, tools/bench.py) would wait for a run that no longer exists.
+/// The panic then follows its course, and the signal is raised again with its default action, so the exit
+/// status of the process is the same as before.
+fn watch_interruptions(status: PathBuf) {
+    let path = status.clone();
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        mark_interrupted(&path, &format!("{info}"));
+        previous(info);
+    }));
+    #[cfg(unix)]
+    signals::watch(status);
+}
+
+#[cfg(unix)]
+mod signals {
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicI32, Ordering};
+
+    static RECEIVED: AtomicI32 = AtomicI32::new(0);
+
+    extern "C" fn note(signal: libc::c_int) {
+        RECEIVED.store(signal, Ordering::SeqCst); // the only thing done in the handler
+    }
+
+    /// Installs the handlers and a thread that, once a signal is noted, writes the status then lets the signal
+    /// kill the process as it would have without us.
+    pub fn watch(status: PathBuf) {
+        const SIGNALS: [libc::c_int; 3] = [libc::SIGTERM, libc::SIGINT, libc::SIGHUP];
+        let handler = note as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        for s in SIGNALS {
+            // SAFETY: `note` only stores an atomic, which is async-signal-safe.
+            unsafe {
+                if libc::signal(s, handler) == libc::SIG_IGN {
+                    libc::signal(s, libc::SIG_IGN); // an ignored signal stays ignored (nohup and SIGHUP)
+                }
+            }
+        }
+        let spawned = std::thread::Builder::new().name("signals".into()).spawn(move || loop {
+            let s = RECEIVED.load(Ordering::SeqCst);
+            if s != 0 {
+                let name = match s {
+                    libc::SIGTERM => "SIGTERM",
+                    libc::SIGINT => "SIGINT",
+                    _ => "SIGHUP",
+                };
+                super::mark_interrupted(&status, &format!("interrupted by {name}"));
+                // SAFETY: plain libc calls; the default action of these signals ends the process.
+                unsafe {
+                    libc::signal(s, libc::SIG_DFL);
+                    libc::raise(s);
+                }
+                std::process::exit(128 + s); // not reached
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        });
+        if spawned.is_err() {
+            // without the thread nothing would end the process: back to the default action
+            for s in SIGNALS {
+                // SAFETY: restores the default disposition.
+                unsafe { libc::signal(s, libc::SIG_DFL) };
+            }
+        }
+    }
 }
 
 fn dispatch(
@@ -1128,7 +1224,7 @@ fn run_on(
     };
     let start = Instant::now();
     let step0 = sim.step; // > 0 after --resume
-    let stop = args.steps.map(|n| sim.step + n);
+    let stop = args.steps.map(|n| sim.step.saturating_add(n));
     let mut bids = bids;
     if let Some(b) = &mut bids {
         b.status.total_steps = Some(stop.unwrap_or(sim.params.n_steps()).min(sim.params.n_steps()) as u64);
@@ -1145,11 +1241,7 @@ fn run_on(
         start,
     };
     while !sim.done() && stop.is_none_or(|s| sim.step < s) {
-        let mut chunk = stop.map_or(usize::MAX, |s| s - sim.step);
-        if args.checkpoint_every > 0 {
-            chunk = chunk.min(args.checkpoint_every - sim.step % args.checkpoint_every);
-        }
-        sim.run(Some(chunk), &mut out)?;
+        sim.run(next_chunk(sim.step, stop, args.checkpoint_every), &mut out)?;
         if args.checkpoint_every > 0 && sim.step.is_multiple_of(args.checkpoint_every) {
             save_checkpoint(&sim, &args.out.join("checkpoint"))?;
         }
@@ -1194,6 +1286,49 @@ fn run_on(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `--resume` without `--steps` nor `--checkpoint-every` used to ask for `step + usize::MAX` steps: the
+    /// sum wrapped and the run never advanced.
+    #[test]
+    fn chunk_of_the_main_loop() {
+        assert_eq!(next_chunk(0, None, 0), None);
+        assert_eq!(next_chunk(40, None, 0), None);
+        assert_eq!(next_chunk(40, Some(60), 0), Some(20));
+        assert_eq!(next_chunk(40, None, 25), Some(10));
+        assert_eq!(next_chunk(40, Some(45), 25), Some(5));
+        assert_eq!(next_chunk(50, Some(usize::MAX), 25), Some(25));
+        assert_eq!(next_chunk(60, Some(60), 0), Some(0));
+    }
+
+    #[test]
+    fn interrupted_run_is_marked_failed_once() {
+        let root = std::env::temp_dir().join(format!("gyroxide-interrupted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("status.json");
+        let mut st = Status {
+            state: State::Running,
+            step: Some(120),
+            total_steps: Some(400),
+            started: Some("2026-12-25T10:00:00Z".into()),
+            updated: None,
+            message: None,
+        };
+        gyroxide_io::ecrire_status(&path, &st).unwrap();
+        mark_interrupted(&path, "interrupted by SIGTERM");
+        let read = gyroxide_io::lire_status(&path).unwrap();
+        assert_eq!(
+            (read.state, read.step, read.total_steps),
+            (State::Failed, Some(120), Some(400))
+        );
+        assert_eq!(read.message.as_deref(), Some("interrupted by SIGTERM"));
+        // a finished run stays done
+        st.state = State::Done;
+        gyroxide_io::ecrire_status(&path, &st).unwrap();
+        mark_interrupted(&path, "interrupted by SIGTERM");
+        assert_eq!(gyroxide_io::lire_status(&path).unwrap().state, State::Done);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     /// A diverged state never replaces the last usable checkpoint.
     #[test]
