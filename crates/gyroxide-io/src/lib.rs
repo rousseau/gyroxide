@@ -131,14 +131,23 @@ pub fn lire_status(path: &Path) -> Result<Status> {
     })
 }
 
+/// Fichier temporaire dans le même dossier puis renommage. Le nom temporaire est propre à chaque écriture
+/// (processus et compteur) : deux lancements simultanés sur le même dossier ne se prennent pas leur fichier.
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    static SERIE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let tmp = path.with_file_name(format!(".{name}.tmp"));
-    std::fs::write(&tmp, bytes).map_err(|e| Error::io(&tmp, e))?;
-    std::fs::rename(&tmp, path).map_err(|e| Error::io(path, e))
+    let n = SERIE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_file_name(format!(".{name}.{}-{n}.tmp", std::process::id()));
+    let ecrit = std::fs::write(&tmp, bytes)
+        .map_err(|e| Error::io(&tmp, e))
+        .and_then(|()| std::fs::rename(&tmp, path).map_err(|e| Error::io(path, e)));
+    if ecrit.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    ecrit
 }
 
 /// Date et heure UTC courantes, ISO 8601 à la seconde (`2026-10-21T14:03:52Z`).
@@ -227,6 +236,26 @@ impl SequenceWriter {
             path: path.to_path_buf(),
             file,
         })
+    }
+
+    /// Reprend `sequence.tsv` au pas `step` : les lignes jusqu'à ce pas compris sont gardées (et rendues), celles
+    /// d'après, que le run repris refera, sont retirées. Sans fichier, comme [`SequenceWriter::create`].
+    /// Un fichier illisible n'est pas remplacé : erreur.
+    pub fn resume(path: &Path, step: u64) -> Result<(Self, Vec<SequenceRow>)> {
+        if !path.exists() {
+            return Ok((Self::create(path)?, Vec::new()));
+        }
+        let mut rows = lire_sequence(path)?;
+        rows.retain(|r| r.step <= step);
+        // écrit à côté puis renommé : une interruption laisse l'ancien fichier entier
+        let tmp = path.with_extension("tsv.tmp");
+        let mut w = Self::create(&tmp)?;
+        for r in &rows {
+            w.append(r)?;
+        }
+        std::fs::rename(&tmp, path).map_err(|e| Error::io(path, e))?;
+        w.path = path.to_path_buf();
+        Ok((w, rows))
     }
 
     pub fn append(&mut self, row: &SequenceRow) -> Result<()> {
@@ -357,10 +386,11 @@ pub fn ecrire_dataset_description(pipeline: &Path, generator: &Generator) -> Res
     });
     std::fs::create_dir_all(pipeline).map_err(|e| Error::io(pipeline, e))?;
     let path = pipeline.join("dataset_description.json");
-    write_atomic(
-        &path,
-        (serde_json::to_string_pretty(&v).expect("JSON") + "\n").as_bytes(),
-    )
+    let text = serde_json::to_string_pretty(&v).expect("JSON") + "\n";
+    if std::fs::read_to_string(&path).is_ok_and(|actuel| actuel == text) {
+        return Ok(()); // déjà à jour : rien à réécrire
+    }
+    write_atomic(&path, text.as_bytes())
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -402,6 +432,42 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// Deux lancements simultanés sur le même dossier (deux hémisphères) : aucune écriture ne perd son fichier
+    /// temporaire, et rien ne traîne dans le dossier.
+    #[test]
+    fn ecritures_simultanees_du_meme_fichier() {
+        let d = tmp("simultane");
+        let g = |i: usize| Generator {
+            name: "gyroxide run".into(),
+            version: "0".into(),
+            commit: None,
+            command_line: Some(format!("run {i}")),
+        };
+        std::thread::scope(|s| {
+            for i in 0..8 {
+                let (d, g) = (&d, g(i));
+                s.spawn(move || {
+                    for _ in 0..200 {
+                        ecrire_dataset_description(d, &g).unwrap();
+                    }
+                });
+            }
+        });
+        let noms: Vec<_> = std::fs::read_dir(&d)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(noms, ["dataset_description.json"]);
+        // contenu identique : le fichier n'est pas réécrit
+        let p = d.join("dataset_description.json");
+        ecrire_dataset_description(&d, &g(0)).unwrap();
+        let avant = std::fs::metadata(&p).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        ecrire_dataset_description(&d, &g(0)).unwrap();
+        assert_eq!(std::fs::metadata(&p).unwrap().modified().unwrap(), avant);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
@@ -458,6 +524,21 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("\tn/a\t"), "valeur inconnue écrite n/a");
+        // reprise au pas 400 : la ligne 500 est retirée, la suite s'ajoute après la ligne 0
+        let (mut w, gardees) = SequenceWriter::resume(&p, 400).unwrap();
+        assert_eq!(gardees, [row(0, "a.surf.gii", None)]);
+        w.append(&row(450, "c.surf.gii", None)).unwrap();
+        let pas = |p: &Path| lire_sequence(p).unwrap().iter().map(|r| r.step).collect::<Vec<_>>();
+        assert_eq!(pas(&p), [0, 450]);
+        // la ligne du pas de reprise est gardée ; sans fichier, un nouveau est créé
+        assert_eq!(SequenceWriter::resume(&p, 450).unwrap().1.len(), 2);
+        let neuf = d.join("neuf.tsv");
+        assert!(SequenceWriter::resume(&neuf, 450).unwrap().1.is_empty());
+        assert!(pas(&neuf).is_empty());
+        // fichier illisible : erreur, contenu intact
+        std::fs::write(&p, "step\tfile\nx\ta.gii\n").unwrap();
+        assert!(SequenceWriter::resume(&p, 450).is_err());
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "step\tfile\nx\ta.gii\n");
         // fichier d'un autre outil : colonnes dans un autre ordre, colonnes manquantes
         std::fs::write(&p, "file\tstep\n x.gii \t7\n").unwrap();
         let s = lire_sequence(&p).unwrap();

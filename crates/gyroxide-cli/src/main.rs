@@ -13,7 +13,7 @@ use gyroxide_mesh::{generate, netgen, normalize, vtk, vtu, TetMesh};
 use gyroxide_model::{GrowthMask, MeshNormalization, Params, Preset};
 use gyroxide_sim::{Simulation, Snapshot, TraceSink};
 use gyroxide_validate::{compare_dirs, list_steps, NpyTraceWriter, TraceLayout, TraceMeta};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 use surface::SurfaceOut;
 use white::WhiteOut;
@@ -691,6 +691,9 @@ fn run(mut args: RunArgs) -> Result<()> {
         None => None,
     };
     let status = bids.as_ref().map(|b| (b.status_path.clone(), b.status.clone()));
+    if let Some((path, _)) = &status {
+        watch_interruptions(path.clone());
+    }
     let result = dispatch(args, params, mesh, mesh_name, transform, bids);
     if let (Err(e), Some((path, mut st))) = (&result, status) {
         // status.json: failed, with the message (the last step reached is kept when known).
@@ -704,6 +707,99 @@ fn run(mut args: RunArgs) -> Result<()> {
         gyroxide_io::ecrire_status(&path, &st)?;
     }
     result
+}
+
+/// Steps to run before the next stop of the main loop: up to `stop` (last step of `--steps`) and to the next
+/// multiple of `checkpoint_every` (0: no checkpoint). `None`: no limit, the run goes to `t_end`.
+fn next_chunk(step: usize, stop: Option<usize>, checkpoint_every: usize) -> Option<usize> {
+    let to_stop = stop.map(|s| s.saturating_sub(step));
+    if checkpoint_every == 0 {
+        return to_stop;
+    }
+    let to_checkpoint = checkpoint_every - step % checkpoint_every;
+    Some(to_stop.map_or(to_checkpoint, |n| n.min(to_checkpoint)))
+}
+
+/// status.json of an interrupted run: `failed` with `message`, the last step reached is kept. Does nothing
+/// unless the file says `running` (a finished run stays `done`).
+fn mark_interrupted(path: &Path, message: &str) {
+    let Ok(mut st) = gyroxide_io::lire_status(path) else {
+        return;
+    };
+    if st.state != State::Running {
+        return;
+    }
+    st.state = State::Failed;
+    st.updated = Some(gyroxide_io::now_iso8601());
+    st.message = Some(message.to_owned());
+    let _ = gyroxide_io::ecrire_status(path, &st);
+}
+
+/// A panic or a termination signal (TERM, INT, HUP: `suivi --arrete`, Ctrl-C, closed terminal) must not leave
+/// status.json at `running`: readers (guioxide, tools/bench.py) would wait for a run that no longer exists.
+/// The panic then follows its course, and the signal is raised again with its default action, so the exit
+/// status of the process is the same as before.
+fn watch_interruptions(status: PathBuf) {
+    let path = status.clone();
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        mark_interrupted(&path, &format!("{info}"));
+        previous(info);
+    }));
+    #[cfg(unix)]
+    signals::watch(status);
+}
+
+#[cfg(unix)]
+mod signals {
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicI32, Ordering};
+
+    static RECEIVED: AtomicI32 = AtomicI32::new(0);
+
+    extern "C" fn note(signal: libc::c_int) {
+        RECEIVED.store(signal, Ordering::SeqCst); // the only thing done in the handler
+    }
+
+    /// Installs the handlers and a thread that, once a signal is noted, writes the status then lets the signal
+    /// kill the process as it would have without us.
+    pub fn watch(status: PathBuf) {
+        const SIGNALS: [libc::c_int; 3] = [libc::SIGTERM, libc::SIGINT, libc::SIGHUP];
+        let handler = note as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        for s in SIGNALS {
+            // SAFETY: `note` only stores an atomic, which is async-signal-safe.
+            unsafe {
+                if libc::signal(s, handler) == libc::SIG_IGN {
+                    libc::signal(s, libc::SIG_IGN); // an ignored signal stays ignored (nohup and SIGHUP)
+                }
+            }
+        }
+        let spawned = std::thread::Builder::new().name("signals".into()).spawn(move || loop {
+            let s = RECEIVED.load(Ordering::SeqCst);
+            if s != 0 {
+                let name = match s {
+                    libc::SIGTERM => "SIGTERM",
+                    libc::SIGINT => "SIGINT",
+                    _ => "SIGHUP",
+                };
+                super::mark_interrupted(&status, &format!("interrupted by {name}"));
+                // SAFETY: plain libc calls; the default action of these signals ends the process.
+                unsafe {
+                    libc::signal(s, libc::SIG_DFL);
+                    libc::raise(s);
+                }
+                std::process::exit(128 + s); // not reached
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        });
+        if spawned.is_err() {
+            // without the thread nothing would end the process: back to the default action
+            for s in SIGNALS {
+                // SAFETY: restores the default disposition.
+                unsafe { libc::signal(s, libc::SIG_DFL) };
+            }
+        }
+    }
 }
 
 fn dispatch(
@@ -764,6 +860,8 @@ impl BidsRun {
             .mesh
             .as_deref()
             .context("--bids needs --mesh (initial state; the default .vtu of surfoxide awaits surfoxide#3)")?;
+        // read first: a missing checkpoint must stop the run before anything is written
+        let resumed = args.resume.as_deref().map(checkpoint_state).transpose()?;
         let d = surfoxide_io::bids::derivative_dir(
             root,
             args.output_dir.as_deref(),
@@ -803,7 +901,14 @@ impl BidsRun {
             message: None,
         };
         gyroxide_io::ecrire_status(&status_path, &status)?;
-        let sequence = SequenceWriter::create(&dir.join(contrat::FICHIER_SEQUENCE))?;
+        let sequence_path = dir.join(contrat::FICHIER_SEQUENCE);
+        let (sequence, kept) = match resumed {
+            Some((step, _)) => SequenceWriter::resume(&sequence_path, step as u64)?,
+            None => (SequenceWriter::create(&sequence_path)?, Vec::new()),
+        };
+        if let Some((step, _)) = resumed {
+            println!("  sequence.tsv: {} surface(s) kept up to step {step}", kept.len());
+        }
         Ok(Self {
             dir,
             prefix: d.prefix,
@@ -811,7 +916,7 @@ impl BidsRun {
             status_path,
             status,
             sequence,
-            last_written: None,
+            last_written: kept.last().map(|r| r.step as usize),
         })
     }
 
@@ -830,6 +935,10 @@ impl BidsRun {
         let v = surface.write_gifti(&self.dir.join(&file), &s.x)?;
         let wfile = gyroxide_io::white_surface_name(&self.prefix, self.hemi, step as u64);
         white.write(params, t, &s.x, &self.dir.join(wfile))?;
+        if self.last_written == Some(step) {
+            // first step after --resume: its line was kept
+            return Ok(());
+        }
         self.sequence.append(&SequenceRow {
             step: step as u64,
             time: Some(t),
@@ -955,13 +1064,22 @@ impl TraceSink for Outputs<'_> {
     }
 }
 
+/// Writes the state in `<dir>.tmp`, then puts it in place of `dir`. A state with a non-finite value is refused,
+/// so that the last usable checkpoint stays in place.
 fn save_checkpoint(sim: &Simulation, dir: &std::path::Path) -> Result<()> {
     use gyroxide_validate::npy;
+    let (x, v, g) = (sim.positions(), sim.v.to_rows(), sim.growth_state());
+    if x.iter().chain(&v).flatten().chain(&g).any(|c| !c.is_finite()) {
+        bail!(
+            "non-finite state at step {}: checkpoint not written, {} left as it was",
+            sim.step,
+            dir.display()
+        );
+    }
     let tmp = dir.with_extension("tmp");
     std::fs::create_dir_all(&tmp)?;
-    npy::write_rows3(tmp.join("x.npy"), &sim.positions())?;
-    npy::write_rows3(tmp.join("v.npy"), &sim.v.to_rows())?;
-    let g = sim.growth_state();
+    npy::write_rows3(tmp.join("x.npy"), &x)?;
+    npy::write_rows3(tmp.join("v.npy"), &v)?;
     npy::write_f64(tmp.join("growth_prev.npy"), &[g.len()], &g)?;
     std::fs::write(
         tmp.join("state.json"),
@@ -974,14 +1092,20 @@ fn save_checkpoint(sim: &Simulation, dir: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
-fn load_checkpoint(sim: &mut Simulation, dir: &std::path::Path) -> Result<(usize, f64)> {
-    use gyroxide_validate::npy;
+/// Step and time of a checkpoint.
+fn checkpoint_state(dir: &std::path::Path) -> Result<(usize, f64)> {
     let state_path = dir.join("state.json");
     let state: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(&state_path).with_context(|| format!("reading {}", state_path.display()))?,
     )?;
     let step = state["step"].as_u64().context("checkpoint step")? as usize;
     let t = state["t"].as_f64().context("checkpoint t")?;
+    Ok((step, t))
+}
+
+fn load_checkpoint(sim: &mut Simulation, dir: &std::path::Path) -> Result<(usize, f64)> {
+    use gyroxide_validate::npy;
+    let (step, t) = checkpoint_state(dir)?;
     let x = npy::read(dir.join("x.npy"))?.rows3().context("x.npy")?;
     let v = npy::read(dir.join("v.npy"))?.rows3().context("v.npy")?;
     let g = npy::read(dir.join("growth_prev.npy"))?.data;
@@ -1100,7 +1224,7 @@ fn run_on(
     };
     let start = Instant::now();
     let step0 = sim.step; // > 0 after --resume
-    let stop = args.steps.map(|n| sim.step + n);
+    let stop = args.steps.map(|n| sim.step.saturating_add(n));
     let mut bids = bids;
     if let Some(b) = &mut bids {
         b.status.total_steps = Some(stop.unwrap_or(sim.params.n_steps()).min(sim.params.n_steps()) as u64);
@@ -1117,11 +1241,7 @@ fn run_on(
         start,
     };
     while !sim.done() && stop.is_none_or(|s| sim.step < s) {
-        let mut chunk = stop.map_or(usize::MAX, |s| s - sim.step);
-        if args.checkpoint_every > 0 {
-            chunk = chunk.min(args.checkpoint_every - sim.step % args.checkpoint_every);
-        }
-        sim.run(Some(chunk), &mut out)?;
+        sim.run(next_chunk(sim.step, stop, args.checkpoint_every), &mut out)?;
         if args.checkpoint_every > 0 && sim.step.is_multiple_of(args.checkpoint_every) {
             save_checkpoint(&sim, &args.out.join("checkpoint"))?;
         }
@@ -1166,6 +1286,81 @@ fn run_on(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `--resume` without `--steps` nor `--checkpoint-every` used to ask for `step + usize::MAX` steps: the
+    /// sum wrapped and the run never advanced.
+    #[test]
+    fn chunk_of_the_main_loop() {
+        assert_eq!(next_chunk(0, None, 0), None);
+        assert_eq!(next_chunk(40, None, 0), None);
+        assert_eq!(next_chunk(40, Some(60), 0), Some(20));
+        assert_eq!(next_chunk(40, None, 25), Some(10));
+        assert_eq!(next_chunk(40, Some(45), 25), Some(5));
+        assert_eq!(next_chunk(50, Some(usize::MAX), 25), Some(25));
+        assert_eq!(next_chunk(60, Some(60), 0), Some(0));
+    }
+
+    #[test]
+    fn interrupted_run_is_marked_failed_once() {
+        let root = std::env::temp_dir().join(format!("gyroxide-interrupted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("status.json");
+        let mut st = Status {
+            state: State::Running,
+            step: Some(120),
+            total_steps: Some(400),
+            started: Some("2026-12-25T10:00:00Z".into()),
+            updated: None,
+            message: None,
+        };
+        gyroxide_io::ecrire_status(&path, &st).unwrap();
+        mark_interrupted(&path, "interrupted by SIGTERM");
+        let read = gyroxide_io::lire_status(&path).unwrap();
+        assert_eq!(
+            (read.state, read.step, read.total_steps),
+            (State::Failed, Some(120), Some(400))
+        );
+        assert_eq!(read.message.as_deref(), Some("interrupted by SIGTERM"));
+        // a finished run stays done
+        st.state = State::Done;
+        gyroxide_io::ecrire_status(&path, &st).unwrap();
+        mark_interrupted(&path, "interrupted by SIGTERM");
+        assert_eq!(gyroxide_io::lire_status(&path).unwrap().state, State::Done);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A diverged state never replaces the last usable checkpoint.
+    #[test]
+    #[allow(deprecated)] // burn-ndarray is deprecated since Burn 0.22 (Device::flex() replaces it)
+    fn non_finite_state_keeps_the_previous_checkpoint() {
+        let root = std::env::temp_dir().join(format!("gyroxide-checkpoint-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("checkpoint");
+        let mesh = gyroxide_mesh::generate::voxel_ball(3, 1.0);
+        let params = gyroxide_model::presets::Preset::Tallinen2016.params();
+        let mut sim = Simulation::new(mesh, params, Device::ndarray()).unwrap();
+        save_checkpoint(&sim, &dir).unwrap();
+        let (x, v, g) = (sim.positions(), sim.v.to_rows(), sim.growth_state());
+        let mut bad_x = x.clone();
+        bad_x[0][1] = f64::NAN;
+        let mut bad_v = v.clone();
+        bad_v[2][0] = f64::INFINITY;
+        let mut bad_g = g.clone();
+        bad_g[1] = f64::NAN;
+        for (x, v, g) in [(&bad_x, &v, &g), (&x, &bad_v, &g), (&x, &v, &bad_g)] {
+            sim.restore(x, v, g, 0.5, 100);
+            let e = save_checkpoint(&sim, &dir).unwrap_err().to_string();
+            assert!(e.contains("non-finite state at step 100"), "{e}");
+        }
+        assert_eq!(
+            load_checkpoint(&mut sim, &dir).unwrap().0,
+            0,
+            "the first checkpoint is still there"
+        );
+        assert_eq!(sim.positions(), x);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     /// `auto` picks CUDA only when built with it and an NVIDIA driver is loaded, else wgpu; explicit choices are kept.
     #[test]

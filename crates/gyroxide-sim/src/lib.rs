@@ -551,7 +551,8 @@ impl Simulation {
 
     /// Runs until `t_end` or `max_steps`, feeding `sink` at the steps it asks for.
     pub fn run(&mut self, max_steps: Option<usize>, sink: &mut dyn TraceSink) -> std::io::Result<()> {
-        let stop = max_steps.map(|m| self.step + m);
+        // saturating: `Some(usize::MAX)` means "no limit", also after a resumed run (step > 0)
+        let stop = max_steps.map(|m| self.step.saturating_add(m));
         while !self.done() && stop.is_none_or(|s| self.step < s) {
             if sink.wants(self.step) {
                 let snap = self.step_recorded();

@@ -30,6 +30,7 @@ du jeu (SG, JG jours de gestation, JPN jours postnatals) ; pour dHCP (SG 21 à 3
 """
 import argparse
 import csv
+import fcntl
 import hashlib
 import json
 import math
@@ -537,17 +538,27 @@ def executer(m, travail, passe):
         cmd += f" --trace-every {m['_trace']}"  # positions de tous les nœuds (E147 : champ comparé à l'image)
     args = shlex.split(cmd.replace("cargo run --release -p gyroxide-cli --", shlex.quote(gyroxide_exe())))
     args = [label_passe(m, passe) if (i > 0 and args[i - 1] == "--label") else x for i, x in enumerate(args)]
-    if (st.parent).is_dir():
-        shutil.rmtree(st.parent)  # passe interrompue : on la refait
-    print("executer : " + " ".join(args), flush=True)
-    # sortie de gyroxide recopiée dans journaux/run-<label>.log : diagnostics finaux (éléments retournés) pour l'étape qc
-    (dossier_jeu(m, travail) / "journaux").mkdir(parents=True, exist_ok=True)
-    with open(dossier_jeu(m, travail) / "journaux" / f"run-{label_passe(m, passe)}.log", "w") as log:
-        proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
-        for ln in proc.stdout:
-            sys.stdout.write(ln)
-            log.write(ln)
-        return proc.wait()
+    journaux = dossier_jeu(m, travail) / "journaux"
+    journaux.mkdir(parents=True, exist_ok=True)
+    # Verrou de la passe, tenu jusqu'à la fin de la simulation (et rendu par le système si ce processus meurt) : un
+    # second `executer` de la même passe effacerait le run en cours du premier.
+    with open(journaux / f"run-{label_passe(m, passe)}.verrou", "w") as verrou:
+        try:
+            fcntl.flock(verrou, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            print(f"executer : passe {passe} déjà en cours dans un autre calcul ({st.parent}) : rien de lancé ni d'effacé",
+                  file=sys.stderr)
+            return 1
+        if (st.parent).is_dir():
+            shutil.rmtree(st.parent)  # passe interrompue : on la refait
+        print("executer : " + " ".join(args), flush=True)
+        # sortie de gyroxide recopiée dans journaux/run-<label>.log : diagnostics finaux (éléments retournés) pour l'étape qc
+        with open(journaux / f"run-{label_passe(m, passe)}.log", "w") as log:
+            proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+            for ln in proc.stdout:
+                sys.stdout.write(ln)
+                log.write(ln)
+            return proc.wait()
 
 
 def config_loi(m, travail):
@@ -623,8 +634,11 @@ def caler(m, travail, passe, tolerance=0.05):
     d'aire est sous `tolerance` à chaque âge. Rend l'écart maximal. Un âge sans mesure : MesureIncomplete, loi inchangée."""
     d, pre = dossier_jeu(m, travail), prefixe(m)
     tsv = d / f"{pre}_p{passe}.tsv"
-    lignes = list(csv.DictReader(open(tsv), delimiter="\t"))
     ok = fichier_cale(m, travail)
+    if not tsv.is_file():  # simulation de la passe absente ou mesure interrompue
+        ok.unlink(missing_ok=True)
+        raise MesureIncomplete(f"passe {passe}, pas de mesure ({tsv})")
+    lignes = list(csv.DictReader(open(tsv), delimiter="\t"))
     mesures = {r["age"] for r in lignes if math.isfinite(float(r["rapport_aire"]))}
     manquants = [str(a) for a in ages_a_caler(m) if str(a) not in mesures]
     if manquants:
@@ -705,31 +719,33 @@ def measure(m, travail, passe=1):
         print("measure : pas de ligne de référence pour ce jeu (mesure des simulations : après simulate)")
         return rc
     ages = m["temps"]["ages"]
-    rc = scorecard.main(["--persistence", "--atlas-dir", str(source_locale(m, travail)), "--weeks",
-                         f"{ages[1]}-{ages[-1]}", "--out", str(d)])
-    if rc or not mes.get("reference"):
-        return rc
+    rc_ligne = scorecard.main(["--persistence", "--atlas-dir", str(source_locale(m, travail)), "--weeks",
+                               f"{ages[1]}-{ages[-1]}", "--out", str(d)])
+    if rc_ligne or not mes.get("reference"):
+        return rc | rc_ligne
     ref = ROOT / mes["reference"]
     echecs = 0
     for a in ages[1:]:
         nom = motif(mes.get("fichier", "persistence_sg{age}.json"), a)
         echecs += scorecard.main(["--compare", str(ref / nom), str(d / nom), "--tol", str(mes.get("tolerance", 1e-6))])
     print(f"measure : {len(ages) - 1} âges, {echecs} différents de la référence {ref}")
-    return 1 if echecs else 0
+    return rc | (1 if echecs else 0)  # sans oublier un échec des mesures précédentes (contrôle, simulation, plissement)
 
 
 def mesure_simulation(m, travail, passe=1):
     """Simulation (run-<simulation.label>) contre l'atlas à chaque âge : sortie de la simulation au temps normalisé le plus
     proche de celui de l'âge, grandeurs intrinsèques des deux surfaces (la triangulation n'est pas commune) :
-    <travail>/<jeu>/simulation.tsv."""
+    <travail>/<jeu>/simulation.tsv, et <préfixe>_p<passe>.tsv lu par `caler`. Sans simulation : 1, et la mesure d'une
+    simulation précédente de cette passe est retirée (elle ne doit pas servir au calage)."""
     d, sub = dossier_jeu(m, travail), participant(m)
     cote = m.get("surfaces", {}).get("cote", "L")
     a0 = m.get("maillage", {}).get("depart", m["temps"]["ages"][0])
     run = run_dir(m, travail, passe)
     seq = run / "sequence.tsv"
+    (d / f"{prefixe(m)}_p{passe}.tsv").unlink(missing_ok=True)
     if not seq.is_file():
-        print(f"measure : simulation absente ({seq})")
-        return 0
+        print(f"measure : simulation absente ({seq})", file=sys.stderr)
+        return 1
     sorties = [(float(r["time"]), r["file"]) for r in csv.DictReader(open(seq), delimiter="\t")]
     lignes = ["age\tt_atlas\tt_simulation\taire_atlas_mm2\taire_sim_mm2\trapport_aire\tgi_atlas\tgi_sim\trapport_gi"
               "\tprof95_atlas_mm\tprof95_sim_mm\trapport_prof95"]

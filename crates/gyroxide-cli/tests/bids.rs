@@ -181,3 +181,184 @@ fn growth_mask_from_vtu_field() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("no node field 'sulc'"));
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+/// `--bids --resume` continues sequence.tsv: 40 steps then 20 more give the same file as 60 steps at once.
+#[test]
+fn resumed_bids_run_keeps_its_sequence() {
+    let root = std::env::temp_dir().join(format!("gyroxide-bids-resume-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let bids_root = root.join("sourcedata");
+    std::fs::create_dir_all(&bids_root).unwrap();
+    let mesh = root.join("ball.mesh");
+    ball_in_mm(&mesh);
+    let run = |label: &str, steps: &str, resume: Option<&std::path::Path>| {
+        let mut args = vec![
+            "run",
+            "--preset",
+            "braingrowth",
+            "--mesh",
+            mesh.to_str().unwrap(),
+            "--backend",
+            "ndarray",
+            "--uniform-growth",
+            "--no-midplane",
+            "--mesh-spacing",
+            "0.4",
+            "--steps",
+            steps,
+            "--surface-every",
+            "20",
+            "--checkpoint-every",
+            "20",
+            "--bids",
+            bids_root.to_str().unwrap(),
+            "--participant",
+            "01",
+            "--label",
+            label,
+            "--hemi",
+            "R",
+        ];
+        if let Some(dir) = resume {
+            args.extend(["--resume", dir.to_str().unwrap()]);
+        }
+        gyroxide_output(&args)
+    };
+    let dir = |label: &str| root.join(format!("derivatives/gyroxide/sub-01/anat/run-{label}"));
+    let ok = |out: std::process::Output| assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    ok(run("entier", "60", None));
+    ok(run("repris", "40", None));
+    let sequence = dir("repris").join("sequence.tsv");
+    let before = std::fs::read_to_string(&sequence).unwrap();
+    // a missing checkpoint stops the run before anything is written
+    assert!(!run("repris", "20", Some(&root.join("absent"))).status.success());
+    assert_eq!(std::fs::read_to_string(&sequence).unwrap(), before);
+    ok(run("repris", "20", Some(&dir("repris").join("checkpoint"))));
+    let seq = gyroxide_io::lire_sequence(&sequence).unwrap();
+    assert_eq!(seq.iter().map(|r| r.step).collect::<Vec<_>>(), [0, 20, 40, 60]);
+    assert_eq!(
+        seq,
+        gyroxide_io::lire_sequence(&dir("entier").join("sequence.tsv")).unwrap()
+    );
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// Arguments of a run on the test ball; the time step follows `spacing` (0.4: about a thousand steps to t_end).
+fn ball_run<'a>(mesh: &'a str, spacing: &'a str) -> Vec<&'a str> {
+    vec![
+        "run",
+        "--preset",
+        "braingrowth",
+        "--mesh",
+        mesh,
+        "--backend",
+        "ndarray",
+        "--uniform-growth",
+        "--no-midplane",
+        "--mesh-spacing",
+        spacing,
+    ]
+}
+
+/// Waits for the end of `child` for at most `seconds`; kills it and panics after that.
+fn wait_at_most(mut child: std::process::Child, seconds: u64, what: &str) -> std::process::ExitStatus {
+    let start = std::time::Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        if start.elapsed().as_secs() > seconds {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("{what}: still running after {seconds} s");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// `--resume` without `--steps` nor `--checkpoint-every` goes on to `t_end` (it used to loop without advancing).
+#[test]
+fn resumed_run_without_steps_ends() {
+    let root = std::env::temp_dir().join(format!("gyroxide-resume-end-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let mesh = root.join("ball.mesh");
+    ball_in_mm(&mesh);
+    let (a, b) = (root.join("a"), root.join("b"));
+    let mut first = ball_run(mesh.to_str().unwrap(), "0.4");
+    first.extend([
+        "--steps",
+        "40",
+        "--checkpoint-every",
+        "20",
+        "--out",
+        a.to_str().unwrap(),
+    ]);
+    gyroxide(&first);
+    let checkpoint = a.join("checkpoint");
+    let mut second = ball_run(mesh.to_str().unwrap(), "0.4");
+    second.extend(["--resume", checkpoint.to_str().unwrap(), "--out", b.to_str().unwrap()]);
+    let child = Command::new(env!("CARGO_BIN_EXE_gyroxide"))
+        .args(&second)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    assert!(wait_at_most(child, 600, "resumed run").success());
+    assert!(b.join("surface_final.surf.gii").is_file());
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// A run stopped by SIGTERM (`suivi --arrete`) leaves status.json at `failed`, not `running`, and still dies of
+/// the signal.
+#[cfg(unix)]
+#[test]
+fn stopped_bids_run_is_marked_failed() {
+    use std::os::unix::process::ExitStatusExt;
+    let root = std::env::temp_dir().join(format!("gyroxide-bids-stop-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let bids_root = root.join("sourcedata");
+    std::fs::create_dir_all(&bids_root).unwrap();
+    let mesh = root.join("ball.mesh");
+    ball_in_mm(&mesh);
+    // no --steps and a small time step: the run would go to t_end, long after the signal
+    let mut args = ball_run(mesh.to_str().unwrap(), "0.02");
+    args.extend([
+        "--bids",
+        bids_root.to_str().unwrap(),
+        "--participant",
+        "01",
+        "--label",
+        "stop",
+        "--hemi",
+        "R",
+    ]);
+    let child = Command::new(env!("CARGO_BIN_EXE_gyroxide"))
+        .args(&args)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let status = root.join("derivatives/gyroxide/sub-01/anat/run-stop/status.json");
+    // total_steps is written just before the first step: the run has started
+    let start = std::time::Instant::now();
+    while !gyroxide_io::lire_status(&status).is_ok_and(|s| s.total_steps.is_some()) {
+        assert!(start.elapsed().as_secs() < 120, "the run did not start");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(
+        gyroxide_io::lire_status(&status).unwrap().state,
+        gyroxide_io::State::Running
+    );
+    assert!(Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap()
+        .success());
+    let end = wait_at_most(child, 60, "stopped run");
+    assert_eq!(end.signal(), Some(15), "{end:?}");
+    let st = gyroxide_io::lire_status(&status).unwrap();
+    assert_eq!(st.state, gyroxide_io::State::Failed);
+    assert_eq!(st.message.as_deref(), Some("interrupted by SIGTERM"));
+    std::fs::remove_dir_all(&root).unwrap();
+}

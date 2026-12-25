@@ -376,6 +376,58 @@ class Calage(unittest.TestCase):
             self.assertIn("mu_gray = 3  # essai", p.read_text())
             self.assertEqual(bench.fichier_cale(m, d).name, "cale-r035-m3.ok")
 
+    def test_executer_refuse_une_passe_en_cours(self):
+        """Un second `executer` de la même passe n'efface pas le run que le premier est en train d'écrire."""
+        import fcntl
+        from unittest import mock
+        m = bench.lire(ROOT / "benchmarks/crl.toml")
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(bench, "config_simulation"), \
+                mock.patch.object(bench, "gyroxide_exe", return_value="/bin/g"), \
+                mock.patch.object(bench.subprocess, "Popen") as run, contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            run.return_value.stdout = iter([])
+            run.return_value.wait.return_value = 0
+            r = bench.run_dir(m, d, 1)
+            r.mkdir(parents=True)
+            (r / "status.json").write_text('{"state": "running"}')
+            journaux = Path(d) / "crl" / "journaux"
+            journaux.mkdir(parents=True)
+            with open(journaux / "run-complet.verrou", "w") as v:  # le premier calcul tient le verrou
+                fcntl.flock(v, fcntl.LOCK_EX)
+                self.assertEqual(bench.executer(m, d, 1), 1)
+                self.assertIn("déjà en cours", err.getvalue())
+                self.assertTrue((r / "status.json").is_file())
+                run.assert_not_called()
+            # verrou rendu (calcul fini ou mort) : la passe interrompue est refaite
+            self.assertEqual(bench.executer(m, d, 1), 0)
+            self.assertFalse(r.exists())
+            run.assert_called_once()
+
+    def test_mesure_sans_simulation(self):
+        """Sans simulation, `measure` échoue et retire la mesure précédente de la passe : `caler` ne lit pas un TSV périmé."""
+        with tempfile.TemporaryDirectory() as d:
+            m, j = self._jeu(d, [1.0] * 6)
+            self.assertTrue((j / "simulation_p1.tsv").is_file())
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(bench.mesure_simulation(m, d, 1), 1)
+            self.assertFalse((j / "simulation_p1.tsv").exists())
+            with self.assertRaisesRegex(bench.MesureIncomplete, "pas de mesure"):
+                bench.caler(m, d, 1)
+            self.assertFalse((j / "cale.ok").exists())
+
+    def test_measure_garde_un_echec(self):
+        """Le code de retour de `measure` garde l'échec d'une mesure même quand la ligne de référence réussit."""
+        from unittest import mock
+        m = bench.lire(ROOT / "benchmarks/crl.toml")
+        m["mesure"] = dict(m.get("mesure", {}), ligne_reference="persistence", cible=None)
+        m["mesure"].pop("reference", None)
+        m.get("surfaces", {}).pop("controle", None)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(bench, "mesure_simulation", return_value=1), \
+                mock.patch.object(bench, "mesure_plissement", return_value=0), \
+                mock.patch.object(bench, "source_locale", return_value=Path(d)), \
+                mock.patch("scorecard.main", return_value=0), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(bench.measure(m, d, 1), 1)
+
     def test_variante_h_variable(self):
         import tempfile
         with tempfile.TemporaryDirectory() as d:
