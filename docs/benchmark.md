@@ -23,7 +23,7 @@ fetch -> bids -> surfaces -> mesh -> simulate -> measure -> qc -> report
 | `simulate` | commande `bin/lance` de la simulation (jamais exécutée par le benchmark) | commande affichée |
 | `measure` | scorecard de `gyroxide eval` par âge ; ligne de référence ; comparaison à une référence ; `cible = "atlas_dhcp"` : surfaces du jeu contre l'atlas dHCP de la même semaine (grandeurs intrinsèques) | fait (dHCP, CRL) |
 | `qc` | bilan qualité : `qc/qc.tsv` (un verdict OK, ALERTE ou ECHEC par contrôle), `qc/resume.tsv`, `qc/planche.png` | fait (E142) |
-| `report` | `rapport.tsv` par jeu et âge (colonne `qc`), résumé du bilan qualité ; `--envoi` : copie sur `garage:dev-oxide/bench/<jeu>/` | fait |
+| `report` | `rapport.tsv` par jeu et âge (colonne `qc`), résumé du bilan qualité ; `--envoi` : copie sur `garage:dev-oxide/bench/<jeu>/`, sans la source ni les images T2w (elles restent dans le bucket du jeu ; la segmentation part, `qc` la relit) | fait |
 
 `surfaces` et `mesh` s'exécutent depuis E131 (surfx : `$SURFX`, PATH ou le clone de la suite ; gyroxide : `$GYROXIDE` ou
 `target/release`). `simulate` ne fait qu'afficher sa commande. Une simulation est
