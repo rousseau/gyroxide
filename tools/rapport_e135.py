@@ -2,7 +2,7 @@
 """E135 : rapport du benchmark, en un dossier (TSV et figures PNG), à partir des résultats déjà calculés ; ne simule rien.
 
     python3 tools/rapport_e135.py --racine <dossier> [--racine <dossier>...] [--e149 <dossier>] [--cohorte <dossier>...]
-        [--sortie ~/scratch/rapports/e135]
+        [--gradient <dossier>] [--sortie ~/scratch/rapports/e135]
 
 Racines : dossiers de jeux du benchmark (<racine>/<jeu>/), lus dans l'ordre (le premier fichier trouvé l'emporte) ; seules les
 mesures à préfixe sont lues (simulation-<préfixe>_p<n>.tsv, témoins cale-*.ok, champ_image-<label>-composes.tsv, qc/qc.tsv),
@@ -17,6 +17,10 @@ Sorties :
   e147.tsv               Dice cortex / substance blanche au dernier âge : simulation, démons en un coup, démons composés,
                          sans déformation ; jacobiens négatifs
   e149_beta.tsv, e149_selection.tsv, e149_repetabilite.tsv, e149_puits.tsv
+  gradient_semaines.tsv  contrôle du gradient de la chaîne de l'article (libre23-loss, β 3e-3) : rapport différence finie /
+                         adjoint le long de -g, h = 0,5 / 1 / 2, au départ de chaque semaine (SG 23 à 27)
+  gradient_sg24.tsv      même rapport à SG 24 : variantes (contact, plan médian, β, niveaux, champs) et balayage du décalage
+                         σ de l'adjoint ((K + σI) λ = dL/dx, σ = shift × Rayleigh(K), 1e-3 par défaut : biais d'environ 7 %)
   retournes.tsv          éléments retournés en fin de simulation (qc), runs retenus
   e146.tsv               cohorte : rapport à chaque séance (en attente tant qu'aucun sujet n'est fini)
   LISEZMOI.md            ce que contient chaque fichier, et ce qui manque
@@ -209,6 +213,50 @@ def e149(dossier):
     return beta, sel, rep, puits
 
 
+# Variantes du contrôle à SG 24 (gradcheck2/fit24-<backend>-<variante>.log) : libellé, décalage σ de l'adjoint (× Rayleigh)
+VARIANTES_GRADIENT = {
+    "base": ("base", "1e-3"), "cg8": ("gradient conjugué à 1e-8", "1e-3"), "sanscontact": ("sans contact", "1e-3"),
+    "sansplanmedian": ("sans plan médian", "1e-3"), "beta0": ("β = 0", "1e-3"), "sansthick": ("sans --thick-mult", "1e-3"),
+    "unniveau": ("un seul niveau, sans --cumulative", "1e-3"), "sanschamps": ("sans --fit-fields (a seule)", "1e-3"),
+    "shift1e-2": ("σ × 10", "1e-2"), "shift1e-4": ("σ / 10", "1e-4"), "shift1e-5": ("σ / 100", "1e-5"),
+}
+
+
+def rapports_check(p):
+    """{h: rapport différence finie / adjoint} des lignes « check h = … ratio … » d'un journal adjoint_week --check."""
+    out = {}
+    for m in re.finditer(r"^check h = ([0-9.]+):.*?ratio ([0-9.]+)", Path(p).read_text(), re.M):
+        out[float(m[1])] = float(m[2])
+    return out
+
+
+def ligne_gradient(r, **tete):
+    return {**tete, **{f"h{h:g}": r.get(h) for h in (0.5, 1.0, 2.0)}}
+
+
+def gradient(d):
+    """Contrôle du gradient (E149) : par semaine (fit<SG>.log, aeaf1ff, wgpu f32) et variantes à SG 24 (gradcheck2/)."""
+    d = Path(d).expanduser()
+    semaines = []
+    for p in sorted(d.glob("fit*.log")):
+        m = re.fullmatch(r"fit(\d+)\.log", p.name)
+        r = rapports_check(p)
+        if m and r:
+            semaines.append(ligne_gradient(r, sg=int(m[1])))
+    sg24 = []
+    for p in sorted((d / "gradcheck2").glob("fit24-*.log")):
+        m = re.fullmatch(r"fit24-(wgpu|ndarray)-(.+)\.log", p.name)
+        if not m:
+            continue
+        nom, sigma = VARIANTES_GRADIENT.get(m[2], (m[2], ""))
+        r = rapports_check(p)
+        sg24.append(ligne_gradient(r, variante=nom, calcul="CPU f64" if m[1] == "ndarray" else "wgpu f32", shift=sigma,
+                                   etat="fini" if r else "en cours"))
+    ordre = list(VARIANTES_GRADIENT.values())
+    sg24.sort(key=lambda x: (x["calcul"] != "wgpu f32", next((i for i, v in enumerate(ordre) if v[0] == x["variante"]), 99)))
+    return semaines, sg24
+
+
 def retournes(rac):
     out = []
     for jeu, pres in RETENUS.items():
@@ -288,6 +336,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--racine", action="append", required=True)
     ap.add_argument("--e149")
+    ap.add_argument("--gradient", help="journaux du contrôle du gradient (défaut : <e149>/gradcheck)")
     ap.add_argument("--cohorte", action="append", default=[])
     ap.add_argument("--sortie", default="~/scratch/rapports/e135")
     a = ap.parse_args(argv)
@@ -315,6 +364,14 @@ def main(argv=None):
         ecrire_tsv(s / "e149_puits.tsv", puits)
     else:
         manque.append("E149 : --e149 non donné")
+    dg = a.gradient or (Path(a.e149) / "gradcheck" if a.e149 else None)
+    if dg and Path(dg).expanduser().is_dir():
+        sem, sg24 = gradient(dg)
+        ecrire_tsv(s / "gradient_semaines.tsv", sem, ["sg", "h0.5", "h1", "h2"])
+        ecrire_tsv(s / "gradient_sg24.tsv", sg24, ["variante", "calcul", "shift", "etat", "h0.5", "h1", "h2"])
+        manque += [f"gradient : {x['variante']} ({x['calcul']}) en cours" for x in sg24 if x["etat"] != "fini"]
+    else:
+        manque.append("gradient : pas de journaux du contrôle")
     ecrire_tsv(s / "retournes.tsv", retournes(rac), ["jeu", "run", "elements_retournes", "verdict"])
     co = e146(a.cohorte)
     ecrire_tsv(s / "e146.tsv", co, ["sujet", "age_jours", "aire", "gi", "p95"])
