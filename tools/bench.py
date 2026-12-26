@@ -1070,9 +1070,16 @@ def report(m, travail, envoi=False):
         print("report : pas de bilan qualité (étape qc)")
     if envoi:
         dest = f"garage:dev-oxide/bench/{m['jeu']['nom']}"
-        subprocess.run(["rclone", "copy", str(d), dest, "--exclude", "source/**"], check=True)
-        print(f"report : envoyé dans {dest}")
+        subprocess.run(["rclone", "copy", str(d), dest] + [x for motif in HORS_ENVOI for x in ("--exclude", motif)],
+                       check=True)
+        print(f"report : envoyé dans {dest} (sans {', '.join(HORS_ENVOI)})")
     return 0
+
+
+# Ce que `report --envoi` ne copie pas dans le bucket de travail : la source rapatriée et les images (T2w), qui restent
+# dans le bucket du jeu. Aucune étape ne relit le T2w après `bids`. La segmentation BOUNTI-19 part encore : `qc` et
+# `--resolution` la relisent sur la machine qui reprend le jeu depuis Garage (tools/bench_calage.sh).
+HORS_ENVOI = ["source/**", "*_T2w.nii.gz", "*_T2w.nii"]
 
 
 PLISSEMENT = ["aire_mm2", "rapport_aire_a0", "gi", "indice_av", "prof_p95_p5_mm", "part_aire_sillon", "bande_1_2",
@@ -1113,7 +1120,7 @@ def main(argv=None):
     ap.add_argument("--travail", default=os.environ.get("OXIDE_BENCH", str(Path.home() / "scratch/oxide-bench-jeux")),
                     help="dossier de travail local (défaut : $OXIDE_BENCH ou ~/scratch/oxide-bench-jeux)")
     ap.add_argument("--machine", default=os.environ.get("OXIDE_MACHINE", "pgx"), help="machine de la simulation (bin/lance)")
-    ap.add_argument("--envoi", action="store_true", help="report : copie les sorties sur garage:dev-oxide/bench/<jeu>")
+    ap.add_argument("--envoi", action="store_true", help="report : copie les sorties sur garage:dev-oxide/bench/<jeu> (sans la source ni les T2w)")
     ap.add_argument("--verifier", action="store_true", help="vérifie les manifestes et s'arrête")
     ap.add_argument("--participant", help="jeu à sujets : identifiant (sans sub-), défaut le premier de participants.tsv")
     ap.add_argument("--variante", help="variante de la loi courante, ex. h1.5 (épaisseur H de la couche qui croît x 1,5), "

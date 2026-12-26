@@ -1,0 +1,21 @@
+# Configuration de `cargo audit` (.github/workflows/audit.yml).
+# N'ignorer un avis que si le code visé n'est pas compilé chez nous, ou si la correction dépend d'un autre
+# dépôt, et dire pourquoi.
+[advisories]
+ignore = [
+    # zip 0.6.6 et zstd-safe 5.0.2 : dépendances de tch / torch-sys (backend LibTorch de Burn), présentes dans
+    # Cargo.lock mais jamais compilées (aucune feature de ce dépôt n'active tch : `cargo tree -i zip@0.6.6` est
+    # vide). À retirer quand Burn ne les référence plus.
+    "RUSTSEC-2026-0367",
+    "RUSTSEC-2026-0368",
+    "RUSTSEC-2026-0369",
+    "RUSTSEC-2026-0429",
+    "RUSTSEC-2026-0545",
+    "RUSTSEC-2026-0548",
+    "RUSTSEC-2026-0403",
+    # quick-xml 0.38.4 (déni de service à la lecture d'un XML) : vient de surfoxide-io, épinglé par révision.
+    # Corrigé dans surfoxide (quick-xml 0.41, rousseau/surfoxide#17) : à retirer à la prochaine montée de la
+    # révision de surfoxide. Les GIfTI et VTK lus ici sont produits par la suite elle-même.
+    "RUSTSEC-2026-0194",
+    "RUSTSEC-2026-0195",
+]
