@@ -11,6 +11,9 @@
   source (T2 trilinéaire, labels au plus proche) : image source tirée par la mécanique.
 - **Identité** : la source telle quelle (persistance de l'image).
 - **Recalage de référence** (--demons) : démons difféomorphes de SimpleITK (source -> cible, T2), jacobien du champ contrôlé.
+- **Démons composés** (--demons-composes T2_1,T2_2,…, âges intermédiaires dans l'ordre ; 18 décembre) : démons entre âges consécutifs
+  (source -> T2_1 -> … -> cible, histogrammes appariés, repère physique de chaque image), champs composés ; référence juste quand
+  l'écart d'âge est grand (les démons en une fois ne suivent pas la croissance). --cache-demons : champs de chaque paire gardés.
 Mesures dans le masque de l'hémisphère du maillage déformé (ou du masque cible) : NCC globale, NCC locale moyenne (fenêtre 5³),
 information mutuelle (64 classes) et information mutuelle normalisée (histogramme à répartition bilinéaire, comme medoxide),
 Dice par tissu (BOUNTI-19 : cortex 3/4, substance blanche 5/6, LCS 1/2) ; pour comparer à Scalvini et al. (ConvNetODE) :
@@ -131,6 +134,51 @@ def mesures(src, cible, lab_src, lab_cible, masque):
     return out
 
 
+def vers_sitk(data, affine, pixel=None):
+    """Image SimpleITK dans le repère physique de nibabel (RAS -> LPS de ITK)."""
+    import SimpleITK as sitk
+    img = sitk.GetImageFromArray(np.ascontiguousarray(data.transpose(2, 1, 0)).astype(pixel or np.float32))
+    a = np.diag([-1.0, -1.0, 1.0]) @ affine[:3, :4]
+    sp = np.linalg.norm(a[:, :3], axis=0)
+    img.SetSpacing(sp.tolist())
+    img.SetDirection((a[:, :3] / sp).ravel().tolist())
+    img.SetOrigin(a[:, 3].tolist())
+    return img
+
+
+def demons_paire(mo, fi, cache=None):
+    """Démons difféomorphes de l'image mo (resamplée sur la grille de fi, histogramme apparié) vers fi ; transformation de
+    déplacement (points de fi -> points de mo), gardée dans `cache` (.mha) si donné."""
+    import SimpleITK as sitk
+    if cache is not None and Path(cache).is_file():
+        return sitk.DisplacementFieldTransform(sitk.ReadImage(str(cache), sitk.sitkVectorFloat64))
+    m = sitk.Resample(mo, fi, sitk.Transform(), sitk.sitkLinear, 0.0)
+    m = sitk.HistogramMatching(m, fi, 256, 15, True)
+    reg = sitk.DiffeomorphicDemonsRegistrationFilter()
+    reg.SetNumberOfIterations(100)
+    reg.SetStandardDeviations(1.5)
+    champ = sitk.Cast(reg.Execute(fi, m), sitk.sitkVectorFloat64)
+    if cache is not None:
+        sitk.WriteImage(champ, str(cache))
+    return sitk.DisplacementFieldTransform(champ)
+
+
+def demons_composes(chemins, cache_dir=None):
+    """Transformation composée des démons entre images consécutives (chemins : source, intermédiaires, cible) : points de la
+    cible -> points de la source."""
+    import SimpleITK as sitk
+    imgs = [nib.load(c) for c in chemins]
+    si = [vers_sitk(np.squeeze(i.get_fdata()), i.affine) for i in imgs]
+    comp = sitk.CompositeTransform(3)
+    for k in range(len(si) - 1):
+        cache = None
+        if cache_dir:
+            Path(cache_dir).mkdir(parents=True, exist_ok=True)
+            cache = Path(cache_dir) / f"{Path(chemins[k]).name.split('.')[0]}__{Path(chemins[k + 1]).name.split('.')[0]}.mha"
+        comp.AddTransform(demons_paire(si[k], si[k + 1], cache))  # la dernière ajoutée s'applique en premier
+    return comp, si
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--maillage", required=True)
@@ -141,6 +189,8 @@ def main(argv=None):
     ap.add_argument("--trace")
     ap.add_argument("--pas", type=int)
     ap.add_argument("--demons", action="store_true")
+    ap.add_argument("--demons-composes", help="T2 des âges intermédiaires (virgules), dans l'ordre")
+    ap.add_argument("--cache-demons")
     ap.add_argument("--json")
     a = ap.parse_args(argv)
     S, C = nib.load(a.t2_source), nib.load(a.t2_cible)
@@ -212,6 +262,24 @@ def main(argv=None):
                                      "mediane": float(np.median(jac[masque])), "negatifs": int((jac[masque] <= 0).sum()),
                                      "negatifs_pct": float(100 * (jac[masque] <= 0).mean()),
                                      "deplacement_moyen_mm": float(dep[masque].mean())}
+    if a.demons_composes is not None:
+        import SimpleITK as sitk
+        chemins = [a.t2_source] + [c for c in a.demons_composes.split(",") if c] + [a.t2_cible]
+        comp, si = demons_composes(chemins, a.cache_demons)
+        fi, mo = si[-1], si[0]
+        w = sitk.GetArrayFromImage(sitk.Resample(mo, fi, comp, sitk.sitkLinear, 0.0)).transpose(2, 1, 0)
+        wl = None
+        if ls is not None:
+            ml = vers_sitk(ls, S.affine, np.int16)
+            wl = sitk.GetArrayFromImage(sitk.Resample(ml, fi, comp, sitk.sitkNearestNeighbor, 0)).transpose(2, 1, 0)
+        res["demons_composes"] = mesures(w, cible, wl, lc, masque)
+        champ = sitk.TransformToDisplacementField(comp, sitk.sitkVectorFloat64, fi.GetSize(), fi.GetOrigin(), fi.GetSpacing(),
+                                                  fi.GetDirection())
+        jac = sitk.GetArrayFromImage(sitk.DisplacementFieldJacobianDeterminant(champ)).transpose(2, 1, 0)
+        dep = np.linalg.norm(sitk.GetArrayFromImage(champ), axis=-1).transpose(2, 1, 0)
+        res["demons_composes"]["jacobien"] = {"min": float(jac[masque].min()),
+                                              "negatifs_pct": float(100 * (jac[masque] <= 0).mean()),
+                                              "deplacement_moyen_mm": float(dep[masque].mean()), "paires": len(chemins) - 1}
     print(json.dumps(res, indent=1, ensure_ascii=False))
     if a.json:
         Path(a.json).write_text(json.dumps(res, indent=1, ensure_ascii=False))

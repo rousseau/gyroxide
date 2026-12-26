@@ -301,7 +301,8 @@ class Calage(unittest.TestCase):
         m = bench.lire(ROOT / "benchmarks/crl.toml")
         m["_resolution"] = 0.25
         with tempfile.TemporaryDirectory() as d, mock.patch.object(bench, "maillage_resolution", return_value=0), \
-                mock.patch.object(bench, "config_simulation"), mock.patch.object(bench, "gyroxide_exe", return_value="/bin/g"), \
+                mock.patch.object(bench, "config_loi", return_value=Path(d) / "crl/simulation-r025.toml"), \
+                mock.patch.object(bench, "gyroxide_exe", return_value="/bin/g"), \
                 mock.patch.object(bench.subprocess, "Popen") as run, contextlib.redirect_stdout(io.StringIO()):
             run.return_value.stdout = iter(["     9    1.0000   1e-4   2e0   6.3   0.8   0.8   1.8      0   1.1s\n"])
             run.return_value.wait.return_value = 0
@@ -310,8 +311,70 @@ class Calage(unittest.TestCase):
             # sortie de gyroxide recopiée pour l'étape qc
             self.assertIn("1.0000", (Path(d) / "crl" / "journaux" / "run-completr025.log").read_text())
         self.assertEqual(args[0], "/bin/g")
+        self.assertEqual(args[args.index("--config") + 1], str(Path(d) / "crl/simulation-r025.toml"))
         self.assertEqual(args[args.index("--label") + 1], "completr025")
         self.assertTrue(args[args.index("--output-dir") + 1].endswith("crl/res-0.25"))
+
+    def test_atlas_dhcp_cascade(self):
+        """Atlas dHCP : $OXIDE_DHCP_ATLAS, puis data/atlas_dhcp du dépôt s'il n'est pas vide, puis le clone d'oxide (worktree
+        jetable de bin/lance, sans data/)."""
+        import os
+        import tempfile
+        from unittest import mock
+        import scorecard
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(scorecard, "ROOT", Path(d)), \
+                mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("OXIDE_DHCP_ATLAS", None)
+            (Path(d) / "data/atlas_dhcp").mkdir(parents=True)
+            self.assertEqual(scorecard.atlas_dir(), Path.home() / "Exp/oxide/gyroxide/data/atlas_dhcp")
+            (Path(d) / "data/atlas_dhcp/x.gii").write_text("")
+            self.assertEqual(scorecard.atlas_dir(), Path(d) / "data/atlas_dhcp")
+            os.environ["OXIDE_DHCP_ATLAS"] = "/ailleurs"
+            self.assertEqual(scorecard.atlas_dir(), Path("/ailleurs"))
+
+    def test_calage_resolution(self):
+        """Calage à une résolution (E133, 18 décembre) : loi propre (copie de la loi du jeu ou de la variante), témoin propre."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            m, j = self._jeu(d, [1.0] * 6)
+            m["_resolution"] = 0.35
+            p = bench.config_loi(m, d)
+            self.assertEqual(p.name, "simulation-r035.toml")
+            self.assertEqual(p.read_text(), (j / "simulation.toml").read_text())
+            self.assertEqual(bench.fichier_cale(m, d).name, "cale-r035.ok")
+            m["_variante"] = {"nom": "h175a10", "facteur_h": 1.75, "facteur_h_fin": 1.0}
+            self.assertEqual(bench.config_loi(m, d).name, "simulation-h175a10-r035.toml")
+            self.assertEqual(bench.fichier_cale(m, d).name, "cale-h175a10-r035.ok")
+            del m["_resolution"]
+            self.assertEqual(bench.fichier_cale(m, d).name, "cale-h175a10.ok")
+
+    def test_kinv(self):
+        """Essai de k_inverted (E142) : copie de la loi de la résolution, seule la pénalité change ; fichiers et run propres."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            m, j = self._jeu(d, [1.0] * 6)
+            (j / "simulation.toml").write_text("[material]\nk_inverted = 0.0\n\n" + (j / "simulation.toml").read_text())
+            m["_resolution"] = 0.35
+            m["_kinv"] = 0.5
+            p = bench.config_loi(m, d)
+            self.assertEqual(p.name, "simulation-r035-k05.toml")
+            self.assertIn("k_inverted = 0.5", p.read_text())
+            self.assertIn("k_inverted = 0.0", (j / "simulation-r035.toml").read_text())
+            self.assertEqual(bench.lire_loi(p), bench.lire_loi(j / "simulation-r035.toml"))
+            self.assertTrue(bench.label_passe(m, 1).endswith("r035k05"))
+            del m["_kinv"]
+            m["_pas"] = 0.0125
+            (j / "simulation-r035.toml").write_text("[dynamics]\nstep_factor = 0.025\n\n" + (j / "simulation-r035.toml").read_text())
+            p = bench.config_loi(m, d)
+            self.assertEqual(p.name, "simulation-r035-s00125.toml")
+            self.assertIn("step_factor = 0.0125", p.read_text())
+            del m["_pas"]
+            m["_mu"] = 3.0
+            (j / "simulation-r035.toml").write_text("[material]\nmu_gray = 1.0\n\n" + (j / "simulation-r035.toml").read_text())
+            p = bench.config_loi(m, d)
+            self.assertEqual(p.name, "simulation-r035-m3.toml")
+            self.assertIn("mu_gray = 3  # essai", p.read_text())
+            self.assertEqual(bench.fichier_cale(m, d).name, "cale-r035-m3.ok")
 
     def test_executer_refuse_une_passe_en_cours(self):
         """Un second `executer` de la même passe n'efface pas le run que le premier est en train d'écrire."""
@@ -399,6 +462,80 @@ class Sorties(unittest.TestCase):
             self.assertEqual(champs["t"], "0.6000")
             self.assertEqual(champs["gi.ratio"], "0.965")
             self.assertEqual(champs["fold_depth_mm.ratio"], "")
+
+    def test_mesure_simulation_fichiers_du_run(self):
+        """Deux calages du même jeu (cortex ×3 et ×30) : chacun mesure son run et écrit ses fichiers ; simulation.tsv (loi du
+        jeu) n'est écrit par aucun des deux (24 décembre : réécrit par le dernier calcul arrivé)."""
+        base = bench.lire(ROOT / "benchmarks/crl.toml")
+        vus = []
+
+        def intrinseques(p):
+            vus.append(Path(p))
+            return {"aire_mm2": 2.0 if "run-" in str(p) else 1.0, "gi": 1.0, "profondeur_p95_mm": 1.0}
+
+        orig = bench.intrinseques, bench.pial_atlas
+        bench.intrinseques, bench.pial_atlas = intrinseques, lambda m, t, a: Path(f"atlas_{a}.gii")
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                for mu in (3.0, 30.0):
+                    m = copy.deepcopy(base)
+                    m["_variante"], m["_resolution"], m["_mu"] = {"nom": "h052", "facteur_h": 0.52}, 0.35, mu
+                    run = bench.run_dir(m, d, 2)
+                    run.mkdir(parents=True)
+                    ts = [bench.temps_normalise(m, a) for a in m["temps"]["ages"]]
+                    (run / "sequence.tsv").write_text("time\tfile\n" + "".join(f"{t}\ts{i}.gii\n" for i, t in enumerate(ts)))
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        bench.mesure_simulation(m, d, 2)
+                    self.assertEqual(run.name, f"run-completh052r035m{mu:g}p2")
+                    self.assertTrue(all(p.parent == run for p in vus if "run-" in str(p)))
+                    vus.clear()
+                j = Path(d) / "crl"
+                for mu in ("m3", "m30"):
+                    lignes = (j / f"simulation-h052-r035-{mu}_p2.tsv").read_text().splitlines()
+                    self.assertEqual(len(lignes), len(base["temps"]["ages"]) + 1)
+                    self.assertEqual(lignes[1].split("\t")[5], "2.000")
+                    self.assertTrue((j / f"simulation-h052-r035-{mu}.tsv").is_file())
+                self.assertFalse((j / "simulation.tsv").exists())
+        finally:
+            bench.intrinseques, bench.pial_atlas = orig
+
+    def test_loi_sujet(self):
+        """E146 : loi d'un sujet tirée de la loi d'un atlas (SG 21 à 25) : nœuds coupés, étirement relatif au départ, H à
+        l'échelle, et au-delà du dernier âge de l'atlas étirement prolongé linéairement, H constante."""
+        ts, ex = [0.0, 0.25, 0.5, 0.75, 1.0], [0.0, 0.1, 0.2, 0.3, 0.5]
+        hs = [0.08, 0.07, 0.06, 0.05, 0.04]
+        t, a, h, g, extra = bench.loi_sujet(ts, ex, hs, [21, 22, 23, 24, 25], [22.5, 24.0], echelle_h=0.5)
+        self.assertEqual(g, [22.5, 23.0, 24.0])
+        self.assertEqual(t, [0.0, round(0.5 / 1.5, 6), 1.0])
+        self.assertEqual(a[0], 0.0)
+        self.assertAlmostEqual(a[-1], 1.3 / 1.15 - 1, places=6)
+        self.assertAlmostEqual(h[0], 0.5 * 0.065, places=6)
+        self.assertEqual(extra, 0.0)
+        t, a, h, g, extra = bench.loi_sujet(ts, ex, hs, [21, 22, 23, 24, 25], [24.0, 27.5])
+        self.assertEqual(g, [24.0, 25.0, 26.0, 27.0, 27.5])
+        self.assertAlmostEqual(extra, 2.5)
+        self.assertAlmostEqual(a[-1], (1.5 + 0.2 * 2.5) / 1.3 - 1, places=6)  # pente de la dernière semaine : 0,2
+        self.assertEqual(h[-3:], [0.04, 0.04, 0.04])
+        with self.assertRaises(ValueError):
+            bench.loi_sujet(ts, ex, hs, [21, 22, 23, 24, 25], [20.0, 23.0])
+
+    def test_cohorte_loi_atlas(self):
+        """Manifeste de la cohorte : loi d'atlas par groupe (profil du benchmark), label du run avec la variante."""
+        m = bench.lire(ROOT / "benchmarks/cohorte-e140.toml")
+        self.assertEqual(m["simulation"]["temps"], "loi_atlas")
+        la = m["simulation"]["loi_atlas"]
+        self.assertEqual((la["crl2025"]["variante"], la["dhcp"]["variante"]), ("h1.75-1.0", "h2.0-1.25"))
+        for g in ("crl2025", "dhcp"):
+            m["_participant_infos"], m["_resolution"] = {"jeu": g}, 0.35
+            ma, _ = bench.source_loi_atlas(m)
+            self.assertEqual(ma["_resolution"], 0.35)
+            self.assertTrue((ROOT / la[g]["manifeste"]).is_file())
+        self.assertEqual(bench.label_passe(m, 1), "e146h20a125r035")
+        m["_loi_variante"] = "h1.5"
+        self.assertEqual(bench.label_passe(m, 1), "e146h15r035")
+        m["_participant_infos"] = {"jeu": "autre"}
+        with self.assertRaises(bench.ManifesteInvalide):
+            bench.source_loi_atlas(m)
 
     def test_envoi_sans_images(self):
         """`report --envoi` ne copie ni la source ni les T2w dans le bucket de travail ; le reste part."""
