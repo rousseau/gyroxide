@@ -804,7 +804,13 @@ impl Problem {
                 break;
             }
             self.last_newton += 1;
+            // Inexact Newton: far from the solution a coarse direction is enough (NEWTON_CG_TOL, default --cg-tol).
+            let cg_tol = self.cg_tol;
+            if let Some(t) = std::env::var("NEWTON_CG_TOL").ok().and_then(|v| v.parse::<f64>().ok()) {
+                self.cg_tol = t;
+            }
             let (delta, cg_it, cg_res) = self.solve(&x, &f, sigma, self.newton_cg, !self.fd_k);
+            self.cg_tol = cg_tol;
             if std::env::var_os("NEWTON_DEBUG").is_some() {
                 println!(
                     "newton {}: |F| {rn:.4e}, shift {sigma:.2e}, cg {cg_it} iterations, residual {cg_res:.3e}",
@@ -3673,6 +3679,36 @@ fn main() {
     let m = 5;
     let mut hist: Vec<(Vec<f64>, Vec<f64>)> = Vec::new();
     let mut k = 0;
+    // Box constraints on theta (growth and field bands), as a projection.
+    let na_ = p.na;
+    let theta0_ = theta0.clone();
+    let project = move |tn: &mut [f64]| {
+        if let Some(lo) = min_growth {
+            for v in tn[..na_].iter_mut() {
+                *v = v.max(lo);
+            }
+        }
+        for v in tn[na_..].iter_mut() {
+            *v = v.clamp(-field_band, field_band);
+        }
+        if growth_band > 0.0 {
+            for (v, m) in tn.iter_mut().zip(&theta0_) {
+                let (lo, hi) = (m * (1.0 - growth_band), m * (1.0 + growth_band));
+                *v = v.clamp(lo.min(hi), lo.max(hi));
+            }
+        }
+    };
+    // Components held at a bound by the descent direction -g: no part in the step nor in the curvature pairs.
+    let pinned = |theta: &[f64], g: &[f64]| -> Vec<bool> {
+        let gm = g.iter().fold(0.0f64, |m, v| m.max(v.abs())).max(1e-300);
+        let mut t: Vec<f64> = theta.iter().zip(g).map(|(a, d)| a - 1e-6 * d / gm).collect();
+        project(&mut t);
+        t.iter()
+            .zip(theta)
+            .zip(g)
+            .map(|((a, b), d)| *d != 0.0 && (a - b) * -d <= 0.0)
+            .collect()
+    };
     'levels: for (li, &(level, level_iters)) in levels.iter().enumerate() {
         if cumulative {
             // --absolute without --cumulative: only the current level is in the loss.
@@ -3708,6 +3744,17 @@ fn main() {
             }
             k += 1;
             let ti = Instant::now();
+            let pin = if pm == 0 {
+                pinned(&theta, &gz)
+            } else {
+                vec![false; gz.len()]
+            };
+            let gz_full = gz.clone();
+            for (v, b) in gz.iter_mut().zip(&pin) {
+                if *b {
+                    *v = 0.0;
+                }
+            }
             let mut q = gz.clone();
             let mut alphas = Vec::new();
             for (s, y) in hist.iter().rev() {
@@ -3734,18 +3781,38 @@ fn main() {
                     *qi += (a - b) * si;
                 }
             }
-            let dir_z: Vec<f64> = q.iter().map(|v| -v).collect();
+            let dir_z: Vec<f64> = q.iter().zip(&pin).map(|(v, b)| if *b { 0.0 } else { -v }).collect();
             let slope: f64 = gz.iter().zip(&dir_z).map(|(a, b)| a * b).sum();
             let mut dir = p.smooth_scalar(&dir_z, pm, false);
             // Trust region on the growth: max |step 1| <= --max-step.
             let dmax = dir.iter().fold(0.0f64, |m, v| m.max(v.abs()));
-            let cap = if dmax > max_step { max_step / dmax } else { 1.0 };
-            if cap < 1.0 {
-                for v in dir.iter_mut() {
-                    *v *= cap;
-                }
+            // pm = 0: each component limited on its own (a few vertices would otherwise shrink the whole step).
+            let cap = if pm > 0 && dmax > max_step {
+                max_step / dmax
+            } else {
+                1.0
+            };
+            let n_cap = dir.iter().filter(|v| v.abs() > max_step).count();
+            for v in dir.iter_mut() {
+                *v = if pm > 0 { *v * cap } else { v.clamp(-max_step, max_step) };
             }
-            let slope = slope * cap;
+            let slope = if pm > 0 {
+                slope * cap
+            } else {
+                gz.iter().zip(&dir).map(|(a, b)| a * b).sum()
+            };
+            println!(
+                "iter {k}: L-BFGS pairs {}, pinned {} of {}, unlimited step max {dmax:.4}, limited {n_cap}",
+                hist.len(),
+                pin.iter().filter(|b| **b).count(),
+                pin.len()
+            );
+            if slope >= 0.0 {
+                println!("iter {k}: not a descent direction, history reset");
+                hist.clear();
+                gz = gz_full;
+                continue;
+            }
             // Reference value relaxed exactly like the trial points (same start, same steps),
             // so that residual drift of the dynamics cancels in the comparison.
             let x_ref = p.equilibrium(&theta, &x, p.relax);
@@ -3834,8 +3901,31 @@ fn main() {
                 break;
             }
             let gzn = p.smooth_scalar(&gn, pm, true);
-            let s: Vec<f64> = dir_z.iter().map(|d| step * cap * d).collect();
-            let y: Vec<f64> = gzn.iter().zip(&gz).map(|(a, b)| a - b).collect();
+            // The step really taken (after projection onto the bounds), and the change of gradient where theta moved.
+            let s: Vec<f64> = if pm == 0 {
+                tn.iter().zip(&theta).map(|(a, b)| a - b).collect()
+            } else {
+                dir_z.iter().map(|d| step * cap * d).collect()
+            };
+            let y: Vec<f64> = gzn
+                .iter()
+                .zip(&gz_full)
+                .zip(&s)
+                .map(|((a, b), s)| if *s != 0.0 { a - b } else { 0.0 })
+                .collect();
+            {
+                let sy = s.iter().zip(&y).map(|(a, b)| a * b).sum::<f64>();
+                let n = |v: &[f64]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
+                let raw = dir_z
+                    .iter()
+                    .zip(gzn.iter().zip(&gz_full))
+                    .map(|(d, (a, b))| step * cap * d * (a - b))
+                    .sum::<f64>();
+                println!(
+                    "iter {k}: curvature s.y {sy:.3e} (cos {:.3}), without projection {raw:.3e}",
+                    sy / (n(&s) * n(&y))
+                );
+            }
             if s.iter().zip(&y).map(|(a, b)| a * b).sum::<f64>() > 0.0 {
                 hist.push((s, y));
                 if hist.len() > m {
