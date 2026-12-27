@@ -44,47 +44,72 @@ fn surface_neighbours(mesh: &TetMesh) -> Vec<Vec<u32>> {
     nb
 }
 
-/// Builds the candidate lists like `createNNLtriangle`, except that the cell grid is unbounded (hash map)
-/// instead of a fixed box, and that a point is never paired with the triangles of its own surface
-/// neighbourhood: neither those that contain it nor those that touch one of its surface neighbours (its two
-/// rings of triangles). On a degenerate patch of the surface (a vertex with three very short edges), those
-/// triangles can lie closer than the repulsive skin at rest, and the penalty then blows the patch apart on the
-/// first step (E124, a session at 37.1 weeks).
+/// A triangle whose enlarged bounding box covers more grid cells than this is compared with every point instead
+/// of being stored in the grid. It bounds the work when a diverging run stretches a triangle without limit.
+const MAX_CELLS_PER_TRIANGLE: f64 = 4096.0;
+
+/// Builds the candidate lists like `createNNLtriangle`: every (surface point, triangle) pair closer than `skin`,
+/// except that a point is never paired with the triangles of its own surface neighbourhood: neither those that
+/// contain it nor those that touch one of its surface neighbours (its two rings of triangles). On a degenerate
+/// patch of the surface (a vertex with three very short edges), those triangles can lie closer than the
+/// repulsive skin at rest, and the penalty then blows the patch apart on the first step (E124, a session at
+/// 37.1 weeks).
+///
+/// Each triangle is stored in all the cells (side `cell`, unbounded hash grid) that its bounding box, enlarged
+/// by `skin`, touches, and a point reads its own cell only. No pair is therefore missed, whatever the size of
+/// the triangle: storing the centroid alone, as the C code does, loses triangles whose centroid is more than one
+/// cell away from a point that touches them. `cell` changes the speed and the order of the pairs, not the pairs.
+///
+/// For each point, the pairs are sorted by the cell of the triangle's centroid, then by triangle. This is the
+/// order of the centroid grid, so a run where that grid missed nothing gives the same sums, bit for bit.
 pub fn build_pairs(mesh: &TetMesh, surface_nodes: &[u32], x: &[Vec3], cell: f64, skin: f64) -> Vec<(u32, u32)> {
     let nb = surface_neighbours(mesh);
     let key = |p: Vec3| -> [i64; 3] { std::array::from_fn(|k| (p[k] / cell).floor() as i64) };
+    let corners = |tri: u32| mesh.faces[tri as usize].map(|v| x[v as usize]);
     let mut grid: HashMap<[i64; 3], Vec<u32>> = HashMap::new();
-    for (i, f) in mesh.faces.iter().enumerate() {
-        let c = scale(
-            add(add(x[f[0] as usize], x[f[1] as usize]), x[f[2] as usize]),
-            1.0 / 3.0,
-        );
-        grid.entry(key(c)).or_default().push(i as u32);
-    }
-    let mut pairs = Vec::new();
-    for &pt in surface_nodes {
-        let p = x[pt as usize];
-        let c = key(p);
-        for dx in -1..=1 {
-            for dy in -1..=1 {
-                for dz in -1..=1 {
-                    let Some(list) = grid.get(&[c[0] + dx, c[1] + dy, c[2] + dz]) else {
-                        continue;
-                    };
-                    for &tri in list {
-                        let f = mesh.faces[tri as usize];
-                        let ring = &nb[pt as usize];
-                        if f.iter().any(|v| *v == pt || ring.contains(v)) {
-                            continue;
-                        }
-                        let (q, _) = closest_point_triangle(p, x[f[0] as usize], x[f[1] as usize], x[f[2] as usize]);
-                        if norm(sub(q, p)) < skin {
-                            pairs.push((pt, tri));
-                        }
-                    }
+    let mut large: Vec<u32> = Vec::new();
+    for i in 0..mesh.faces.len() as u32 {
+        let t = corners(i);
+        if t.iter().flatten().any(|c| !c.is_finite()) {
+            continue;
+        }
+        let lo: Vec3 = std::array::from_fn(|k| t[0][k].min(t[1][k]).min(t[2][k]) - skin);
+        let hi: Vec3 = std::array::from_fn(|k| t[0][k].max(t[1][k]).max(t[2][k]) + skin);
+        let n_cells: f64 = (0..3)
+            .map(|k| (hi[k] / cell).floor() - (lo[k] / cell).floor() + 1.0)
+            .product();
+        if n_cells > MAX_CELLS_PER_TRIANGLE {
+            large.push(i);
+            continue;
+        }
+        let (lo, hi) = (key(lo), key(hi));
+        for cx in lo[0]..=hi[0] {
+            for cy in lo[1]..=hi[1] {
+                for cz in lo[2]..=hi[2] {
+                    grid.entry([cx, cy, cz]).or_default().push(i);
                 }
             }
         }
+    }
+    let mut pairs = Vec::new();
+    let mut found: Vec<([i64; 3], u32)> = Vec::new();
+    for &pt in surface_nodes {
+        let p = x[pt as usize];
+        let ring = &nb[pt as usize];
+        found.clear();
+        for &tri in grid.get(&key(p)).into_iter().flatten().chain(&large) {
+            let f = mesh.faces[tri as usize];
+            if f.iter().any(|v| *v == pt || ring.contains(v)) {
+                continue;
+            }
+            let [a, b, c] = corners(tri);
+            let (q, _) = closest_point_triangle(p, a, b, c);
+            if norm(sub(q, p)) < skin {
+                found.push((key(scale(add(add(a, b), c), 1.0 / 3.0)), tri));
+            }
+        }
+        found.sort_unstable();
+        pairs.extend(found.iter().map(|&(_, tri)| (pt, tri)));
     }
     pairs
 }
@@ -427,5 +452,92 @@ mod tests {
         m.nodes[8] = [1.0, 1.0, 0.01];
         let pairs = build_pairs(&m, &[4], &m.nodes, 2.0, 0.05);
         assert!(pairs.is_empty(), "{pairs:?}");
+    }
+
+    /// Points and separate triangles in the unit box, the triangles with a size drawn between `min` and `max`
+    /// (log-uniform). Nodes `0..n_points` are the points; each triangle has its own three nodes.
+    fn soup(n_points: usize, n_tris: usize, min: f64, max: f64) -> (TetMesh, Vec<u32>) {
+        let mut state = 7u64;
+        let mut r = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut nodes: Vec<Vec3> = (0..n_points).map(|_| [r(), r(), r()]).collect();
+        let mut faces = Vec::new();
+        for _ in 0..n_tris {
+            let c = [r(), r(), r()];
+            let size = min * (max / min).powf(r());
+            let first = nodes.len() as u32;
+            for _ in 0..3 {
+                nodes.push(std::array::from_fn(|k| c[k] + size * (r() - 0.5)));
+            }
+            faces.push([first, first + 1, first + 2]);
+        }
+        let mesh = TetMesh {
+            nodes,
+            tets: Vec::new(),
+            faces,
+        };
+        (mesh, (0..n_points as u32).collect())
+    }
+
+    /// Every pair closer than the skin, by testing all of them (the soup has no neighbourhood to exclude).
+    fn all_pairs(m: &TetMesh, points: &[u32], skin: f64) -> Vec<(u32, u32)> {
+        let mut pairs = Vec::new();
+        for &pt in points {
+            for (i, f) in m.faces.iter().enumerate() {
+                let [a, b, c] = f.map(|v| m.nodes[v as usize]);
+                let p = m.nodes[pt as usize];
+                if norm(sub(closest_point_triangle(p, a, b, c).0, p)) < skin {
+                    pairs.push((pt, i as u32));
+                }
+            }
+        }
+        pairs
+    }
+
+    #[test]
+    fn no_pair_is_missed_whatever_the_triangle_size() {
+        // Spacing a = 0.005, cells and skin as in the simulation; triangles from one to 200 times a.
+        let a = 0.005;
+        let (m, points) = soup(2500, 2000, a, 200.0 * a);
+        let want = all_pairs(&m, &points, 0.6 * a);
+        assert!(want.len() > 100, "{} pairs", want.len());
+        // The last cell size sends the large triangles to the list compared with every point.
+        for cell in [8.0 * a, 50.0 * a, a] {
+            let mut got = build_pairs(&m, &points, &m.nodes, cell, 0.6 * a);
+            got.sort_unstable();
+            assert_eq!(got, want, "cell {cell}");
+        }
+    }
+
+    #[test]
+    fn pairs_keep_the_order_of_the_centroid_grid() {
+        // Triangles smaller than a cell: the centroid grid (27 cells read per point) missed nothing.
+        let a = 0.02;
+        let (cell, skin) = (8.0 * a, 0.6 * a);
+        let (m, points) = soup(2000, 5000, a, 5.0 * a);
+        let key = |p: Vec3| -> [i64; 3] { std::array::from_fn(|k| (p[k] / cell).floor() as i64) };
+        let centroid = |t: u32| {
+            let [a, b, c] = m.faces[t as usize].map(|v| m.nodes[v as usize]);
+            scale(add(add(a, b), c), 1.0 / 3.0)
+        };
+        let mut want = all_pairs(&m, &points, skin);
+        want.sort_by_key(|&(pt, t)| (pt, key(centroid(t)), t));
+        assert!(want.len() > 100, "{} pairs", want.len());
+        assert_eq!(build_pairs(&m, &points, &m.nodes, cell, skin), want);
+    }
+
+    #[test]
+    fn diverged_positions_do_not_hang_the_search() {
+        let mut m = grid(0.01);
+        m.nodes[9] = [1e30, 0.5, 0.01];
+        assert!(build_pairs(&m, &[4], &m.nodes, 2.0, 0.05).len() <= 1);
+        m.nodes[9] = [f64::NAN, 0.5, 0.01];
+        assert!(build_pairs(&m, &[4], &m.nodes, 2.0, 0.05).is_empty());
+        m.nodes[9] = [f64::INFINITY, 0.5, 0.01];
+        assert!(build_pairs(&m, &[4], &m.nodes, 2.0, 0.05).is_empty());
     }
 }
