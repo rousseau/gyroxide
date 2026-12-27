@@ -45,6 +45,13 @@ class Rapport(unittest.TestCase):
         for c, n in (("libre28-b3e3-rtx", 12), ("libre28-b3e3-rep-rtx", 12)):
             (e / c).mkdir(parents=True)
             (e / c / "fit30_libr.plis.txt").write_text(f"out/x/fit30_libr : {n}/15 sillons, aire 0.96, corrélation\n")
+        g = e / "gradcheck"
+        (g / "gradcheck2").mkdir(parents=True)
+        ligne = "check h = {h}: finite difference -1.1e-1, adjoint -1.0e-1, ratio {r}; |F| 1e-4 -> 1e-5\n"
+        (g / "fit24.log").write_text("setup\n" + "".join(ligne.format(h=h, r=1.068) for h in (0.5, 1, 2)))
+        (g / "gradcheck2" / "fit24-wgpu-shift1e-2.log").write_text(ligne.format(h=0.5, r=1.371))
+        (g / "gradcheck2" / "fit24-wgpu-base.log").write_text(ligne.format(h=0.5, r=1.067))
+        (g / "gradcheck2" / "fit24-ndarray-base.log").write_text("setup 52.5s\n")
         self.co = self.d / "cohorte"
         mesure(self.co / "cohorte-e140-sujetfictif" / "simulation-r035_p1.tsv", 1.0, 1.1, 1.2, ages=(250, 260))
 
@@ -77,6 +84,13 @@ class Rapport(unittest.TestCase):
         co = lire(s / "e146.tsv")
         self.assertEqual({x["sujet"] for x in co}, {"s01"})
         self.assertNotIn("sujetfictif", (s / "e146.tsv").read_text() + (s / "LISEZMOI.md").read_text())
+        sem = lire(s / "gradient_semaines.tsv")
+        self.assertEqual((sem[0]["sg"], sem[0]["h0.5"], sem[0]["h2"]), ("24", "1.068", "1.068"))
+        g24 = lire(s / "gradient_sg24.tsv")
+        self.assertEqual([(x["variante"], x["calcul"], x["shift"], x["etat"]) for x in g24],
+                         [("base", "wgpu f32", "1e-3", "fini"), ("σ × 10", "wgpu f32", "1e-2", "fini"),
+                          ("base", "CPU f64", "1e-3", "en cours")])
+        self.assertIn("en cours", (s / "LISEZMOI.md").read_text())
         self.assertIn("babofet-Bibi", (s / "LISEZMOI.md").read_text())  # manques listés
 
 
