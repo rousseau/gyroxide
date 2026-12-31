@@ -1818,6 +1818,31 @@ impl Problem {
         (g, it, res)
     }
 
+    /// Tetrahedra whose orientation at x is opposite to the rest mesh (det F < 0, the
+    /// criterion of `n_inverted` since growth has a positive determinant): index, nodes,
+    /// signed volume ratio J and rest volume, written in the log of rejected trial points.
+    fn inverted_list(&self, x: &[[f64; 3]]) -> String {
+        let r = &self.sim.mesh.nodes;
+        let vol = |p: [[f64; 3]; 4]| {
+            let d = |a: [f64; 3], b: [f64; 3]| [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let (u, v, w) = (d(p[0], p[1]), d(p[0], p[2]), d(p[0], p[3]));
+            u[0] * (v[1] * w[2] - v[2] * w[1]) - u[1] * (v[0] * w[2] - v[2] * w[0]) + u[2] * (v[0] * w[1] - v[1] * w[0])
+        };
+        let mut out = Vec::new();
+        for (t, tet) in self.tets.iter().enumerate() {
+            let v0 = vol(tet.map(|i| r[i as usize]));
+            let v1 = vol(tet.map(|i| x[i as usize]));
+            if v0 * v1 < 0.0 {
+                out.push(format!("tet {t} {:?} J {:.3e} vol0 {:.3e}", tet, v1 / v0, v0.abs() / 6.0));
+            }
+        }
+        if out.is_empty() {
+            "none geometrically".into()
+        } else {
+            out.join("; ")
+        }
+    }
+
     /// Number of inverted elements at positions x with the growth of theta (one recorded
     /// step under fixed growth; the simulation state is reset to x afterwards).
     fn n_inverted(&mut self, x: &[[f64; 3]], theta: &[f64]) -> usize {
@@ -3874,7 +3899,7 @@ fn main() {
                     println!(
                         "iter {k}: step {step:.3e} rejected ({})",
                         if finite {
-                            format!("{n_inv} inverted elements")
+                            format!("{n_inv} inverted elements: {}", p.inverted_list(&xn))
                         } else {
                             "non-finite".into()
                         }
