@@ -28,7 +28,7 @@
 //! --min-growth a: projects theta onto theta >= a at every trial point (a = 0: no tangential
 //! shrinkage). --max-step d (default 0.05): the step of an iteration changes theta by at most d;
 //! trial points whose equilibrium has inverted elements are rejected (step halved).
-//! --ftol r: stops when the loss decreased by less than r (relative) over the last 5 iterations
+//! --ftol r: ends a level when the loss decreased by less than r (relative) over the last 5 iterations
 //! of a level. --carry (with --write-table): the correction theta - theta0 is also added to
 //! the later rows of the table, so the next weeks grow from the corrected state instead of
 //! jumping back to the measured growth.
@@ -4001,7 +4001,9 @@ fn main() {
                         "iter {k}: {what} (relative decrease {:.2e} over 5 iterations < {ftol:.0e})",
                         (old - (ls + lr)) / old.abs()
                     );
-                    break 'levels;
+                    // Ends this level only, like "no decrease": at a coarse level the reference loss
+                    // drifts with the soft modes, which reads as a plateau long before the fine levels.
+                    break;
                 }
             }
         }
